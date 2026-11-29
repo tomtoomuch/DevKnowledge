@@ -19,10 +19,14 @@ function usernameKey(username) {
   return USERNAME.test(key) ? key : null;
 }
 
+function hasValidPasswordHash(encoded) {
+  return typeof encoded === "string" && PASSWORD_HASH.test(encoded);
+}
+
 async function verifyLegacyPassword(password, encoded) {
   // Python len(str) counts Unicode code points, not JavaScript UTF-16 units.
   if (typeof password !== "string" || [...password].length > 256) return false;
-  const match = typeof encoded === "string" ? PASSWORD_HASH.exec(encoded) : null;
+  const match = hasValidPasswordHash(encoded) ? PASSWORD_HASH.exec(encoded) : null;
   const salt = match ? Buffer.from(match[1], "hex") : DUMMY_SALT;
   const digest = match ? Buffer.from(match[2], "hex") : DUMMY_HASH;
   // Match the existing FastAPI/Python scrypt parameters and dklen=64 bytes.
@@ -104,4 +108,4 @@ function createIdentitySessionStore(db, {
   return { login, logout, lookupSession };
 }
 
-module.exports = { createIdentitySessionStore, verifyLegacyPassword, usernameKey };
+module.exports = { createIdentitySessionStore, verifyLegacyPassword, usernameKey, hasValidPasswordHash };
