@@ -28,6 +28,7 @@ class Unverified(RuntimeError):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--offline", action="store_true")
+    parser.add_argument("--profile", type=int, choices=(1500,2300,2500,2700,3000,4000))
     parser.add_argument("--group", choices=("all", "http", "mongo", "dns", "health", "lat-a01"), default="all")
     args = parser.parse_args()
     project = PREFIX + uuid4().hex[:12]
@@ -45,7 +46,7 @@ def main():
                "-p", project, "-f", str(ROOT / "compose.yaml"),
                "-f", str(ROOT / "tests/compose.identity.yaml"),
                "-f", str(ROOT / "tests/compose.readiness-latency.yaml")]
-    report = {"project": project, "offline": args.offline, "group": args.group, "checks": [], "success": False}
+    report = {"project": project, "offline": args.offline, "group": args.group, "profile": args.profile, "checks": [], "success": False}
     started = False
     cookie = None
 
@@ -193,16 +194,44 @@ def main():
         return json.loads(output(cmd + ["api-gateway", "node", "-"], stdin=client,
                                  extra=extra, timeout=40))
 
+    def observe_mongo(label):
+        # Only aggregate counts from the isolated MongoDB; never export documents/commands.
+        code = """const a=db.getSiblingDB(\"admin\");
+const r=a.auth(process.env.MONGO_INITDB_ROOT_USERNAME,process.env.MONGO_INITDB_ROOT_PASSWORD);
+if(!r) quit(2);
+const ops=a.aggregate([{$currentOp:{allUsers:true,idleConnections:false}},{$match:{active:true}},{$group:{_id:\"$op\",count:{$sum:1}}}]).toArray();
+const stats=a.runCommand({serverStatus:1});
+print(JSON.stringify({active:ops,connections:stats.connections,opcounters:stats.opcounters}));"""
+        try:
+            raw=output(compose+["exec","-T","mongodb","mongosh","--quiet","--nodb","--eval","const db=connect(\"mongodb://127.0.0.1:27017/admin\");"+code],timeout=8)
+            record("MONGO_SAMPLE","OBSERVED",scenario=label,observation=json.loads(raw.splitlines()[-1]))
+        except Exception as exc:
+            record("MONGO_SAMPLE","NON_VERIFIED",scenario=label,reason=type(exc).__name__)
+
+    def diagnostics(label):
+        # Read-only transport observations; no credentials or raw command bodies.
+        values = {}
+        for service in ("supervisor", "api-kms"):
+            try:
+                _, cmd = ns(service)
+                raw = output(cmd + ["ss", "-Htin", "dst", ":27017"], timeout=5)
+                values[service] = {"tcp": raw[:16000]}
+            except Exception as exc:
+                values[service] = {"unavailable": type(exc).__name__}
+        record("TRANSPORT", "OBSERVED", scenario=label, observations=values)
+
     def recover(start=None, label="recovery"):
         start = time.monotonic() if start is None else start
         # The acceptance deadline is unchanged. Continue observation only.
         elapsed = time.monotonic() - start
         while elapsed < 60:
-            result = measure()
+            result = measure("diagnostic")
             elapsed = time.monotonic() - start
             status = result["results"][0]["status"]
             record("RECOVERY_SAMPLE", "OBSERVED", scenario=label,
                    elapsed_ms=elapsed * 1000, observation=result)
+            if status != 200 and args.group == "lat-a01":
+                diagnostics(label)
             if status == 200:
                 accepted = elapsed <= 10
                 record("RECOVERY", "PASS" if accepted else "FAIL",
@@ -240,6 +269,9 @@ def main():
                 record("TRAFFIC_SAMPLE", "PASS" if ok else "FAIL", scenario=label,
                        sample=i, injected_delay_ms=ms, packets=count, observation=row)
                 good = good and ok
+                if args.group == "lat-a01" and i in (0, repeats - 1):
+                    diagnostics(label)
+                    observe_mongo(label)
         t0 = time.monotonic()
         recovery, accepted, restored = recover(t0, label)
         record(id_, "PASS" if good and accepted else "FAIL", source=source,
@@ -303,6 +335,8 @@ def main():
             profiles = [(500,5),(1500,5),(2300,10),(2700,10),(4000,5)]
             if args.group == "lat-a01":
                 profiles = [(1500,5),(2300,10),(2500,10),(2700,10),(3000,10),(4000,5)]
+                if args.profile is not None:
+                    profiles = [p for p in profiles if p[0] == args.profile]
             for ms,n in profiles:
                 # The injected one-way delay is not equivalent to MongoDB operation time.
                 scenario(id_, lambda: traffic(id_,source,"mongodb",ms,n,{200,503} if ms<4000 else {503}))
@@ -325,10 +359,9 @@ def main():
             if args.group not in ("all", "dns"):
                 raise StopIteration
             with delay("supervisor",None,1500,dns=True) as packets:
-                start=time.monotonic()
                 result=run(compose+["exec","-T","supervisor","node","-e",
-                    "require('node:dns').lookup('api-gateway',{family:4},e=>{if(e)process.exitCode=1})"],timeout=15,check=False)
-                elapsed=(time.monotonic()-start)*1000
+                    "const t=performance.now();require('node:dns').lookup('api-gateway',{family:4},e=>{console.log(performance.now()-t);if(e)process.exitCode=1})"],timeout=15,check=False)
+                elapsed=float(result.stdout.strip()) if not result.returncode else 0
                 if packets()<=0 or elapsed<1000 or result.returncode:
                     raise Unverified("actual resolver delay not demonstrated")
                 row=measure()
@@ -339,13 +372,17 @@ def main():
                 record("RLT-06.1","PASS",resolver_elapsed_ms=elapsed,packets=packets(),observations=row)
             recover()
             with delay("api-kms",None,1500,dns=True) as packets:
+                dns_result=run(compose+["exec","-T","api-kms","python","-c","import socket,time;t=time.monotonic();socket.getaddrinfo('api-gateway',None,socket.AF_INET);print((time.monotonic()-t)*1000)"],timeout=15,check=False)
+                dns_ms=float(dns_result.stdout.strip()) if not dns_result.returncode else 0
+                if dns_ms<1000 or packets()<=0:
+                    raise Unverified("KMS DNS delay not demonstrated")
                 run(compose+["stop","supervisor"],timeout=90)
                 try:
                     rows=measure("outage")
                     verify([x["status"] for x in rows]==[200,503,503,503],"fallback or incorrect outage response")
                     if packets()<=0:
                         raise Unverified("combined DNS degradation not observed")
-                    record("RLT-06.2","PASS",observations=rows,packets=packets())
+                    record("RLT-06.2","PASS",observations=rows,packets=packets(),resolver_elapsed_ms=dns_ms)
                 finally:
                     run(compose+["start","supervisor"],timeout=90)
             recover()
@@ -354,7 +391,7 @@ def main():
         except Unverified as exc:
             record("RLT-06.1/2","NON_VERIFIED",reason=str(exc))
         # No claim of exact MongoDB operation counts or cancellation without instrumentation.
-        record("N3-residual","NON_VERIFIED",reason="real operation counts and residual work not instrumented")
+        record("N3-residual","NON_VERIFIED",reason="aggregate MongoDB/TCP samples cannot establish exact per-request operation counts, cancellation or DNS concurrency; full RBAC and integrity comparison remain outstanding")
         if args.offline:
             record("RLT-07.3", "FAIL" if any(x["verdict"]=="FAIL" for x in report["checks"]) else "NON_VERIFIED" if any(x["verdict"]=="NON_VERIFIED" for x in report["checks"]) else "PASS", group=args.group, offline=True)
         report["success"]=all(x["verdict"] in ("PASS", "OBSERVED") for x in report["checks"])

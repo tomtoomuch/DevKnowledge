@@ -17,3 +17,7 @@ Reports: test-results/devknowledge-readiness-latency-test-*/summary.json and CI 
 ## CI #171 / LATENCY CI #1 (29 November 2026)
 
 CI #171 6/6 green; LATENCY #1 N1/N2 green, N3 failed nominal and offline. Preflight and TCP injection demonstrated. RLT-05.1/2: 90 trials each pass, RLT-05.3 fails recovery at 2700ms one-way delay in both runs. LAT-A01 cause unknown. LAT-T14: previous recipe discarded observations before recovery assertion. R1 persists each sample and cleanup evidence, separates diagnostic observation (60s) from acceptance (10s), and divides independent groups. A late recovery is FAIL, never accepted. No runtime changes.
+
+## R2 diagnostic increment
+
+Independent CI matrix groups http/mongo/dns/health/lat-a01 have separate runners and disposable projects. Each nominal group prepares images, each offline group reuses them. LAT-A01 adds 2500 and 3000ms profiles and supports --profile for a fresh single-profile run. Direct component readiness, aggregate currentOp/serverStatus counters and TCP socket observations are collected without exporting command bodies or credentials. Diagnostic samples may perturb timing; no exact per-request Mongo command count, cancellation, pool occupancy, DNS concurrency, complete RBAC under each profile or canonical data comparison is claimed. These remain NON_VERIFIED and block final GO. Real DNS requires both counters and in-process elapsed time. The 60s diagnostic window is not a new acceptance threshold. No R3 changes. CI execution required; no dynamic results asserted.

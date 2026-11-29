@@ -25,6 +25,16 @@ async function main(){
     const results=await Promise.all([probe(base+"/health",8000),probe(base+"/health/ready",8000),probe(base+"/api/v1/auth/me",8000,{cookie}),probe(base+"/api/v1/knowledges",8000,{cookie})]);
     process.stdout.write(JSON.stringify(results.map(({status,ms})=>({status,ms}))));return;
   }
+  if(phase==="diagnostic"){
+    const key=process.env.SUPERVISOR_GATEWAY_KEY;
+    const [gateway,kms,supervisor,live]=await Promise.all([
+      probe(base+"/health/ready",8000),
+      probe("http://api-kms:8000/health/ready",8000),
+      probe("http://supervisor:9109/internal/v1/health/ready",8000,{"x-service-key":key||""}),
+      probe(base+"/health",8000)
+    ]);
+    process.stdout.write(JSON.stringify({results:[gateway],kms,supervisor,live}));return;
+  }
   const n=Number(process.env.LATENCY_CONCURRENCY||1);
   if(![1,5,10,25].includes(n))throw Error("invalid concurrency");
   const results=await Promise.all(Array.from({length:n},()=>probe(base+"/health/ready",8000)));
