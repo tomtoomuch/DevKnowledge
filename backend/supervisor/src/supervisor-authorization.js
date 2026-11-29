@@ -40,9 +40,10 @@ function readJson(req) {
 }
 
 /**
- * A narrow internal endpoint intended to be bound to the Supervisor's own
- * MongoDB-backed session introspector. Until that dependency exists, do not
- * enable the endpoint in Compose or production.
+ * Narrow internal endpoint backed by MongoDB session introspection.
+ * The nominal Compose starts Supervisor in active mode and mounts this
+ * endpoint. Shadow mode mounts only this introspection route, without
+ * transferring ownership of accounts or browser sessions.
  *
  * @param {Object} options
  * @param {(cookie: string) => Promise<Object|null>} options.lookupSession
