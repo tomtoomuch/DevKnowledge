@@ -103,7 +103,11 @@ function createUserManagement(db) {
     const links = await db.collection("user_roles").find({ user_id: user._id }).limit(100).toArray();
     const roleDocs = await db.collection("roles")
       .find({ _id: { $in: links.map(link => link.role_id) } }).limit(100).toArray();
-    const known = roleDocs.filter(role => Object.hasOwn(BUILTIN_ROLES, role.code));
+    // Missing or unrecognized historical roles must not count as a usable
+    // administrator in the last-admin protection.
+    if (roleDocs.length !== new Set(links.map(link => link.role_id)).size ||
+        roleDocs.some(role => !Object.hasOwn(BUILTIN_ROLES, role.code))) return new Set();
+    const known = roleDocs;
     const grants = await db.collection("role_permissions")
       .find({ role_id: { $in: known.map(role => role._id) } }).limit(500).toArray();
     const permissions = await db.collection("permissions")
