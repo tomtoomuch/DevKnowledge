@@ -51,6 +51,7 @@ function createIdentitySessionStore(db, {
     const user = key ? await users.findOne({ username_key: key }) : null;
     const match = await verifyLegacyPassword(password, user?.password_hash);
     if (!match || !user || user.account_status !== "ACTIVE" || user.deleted_at ||
+        user.identity_pending ||
         !Number.isSafeInteger(user.revision ?? 1) || (user.revision ?? 1) < 1) {
       return null;
     }
@@ -65,7 +66,7 @@ function createIdentitySessionStore(db, {
       : { revision: { $exists: false } };
     const result = await users.updateOne({
       _id: user._id, account_status: "ACTIVE",
-      ...revisionGuard, deleted_at: null,
+      ...revisionGuard, deleted_at: null, identity_pending: { $exists: false },
     }, { $set: { last_login_at: issuedAt } });
     if (result.matchedCount !== 1) return null;
 
