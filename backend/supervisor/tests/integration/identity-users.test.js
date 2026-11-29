@@ -101,6 +101,24 @@ describe("Identity account mutations on MongoDB", { skip: !uri }, () => {
     assert.deepEqual(await db.collection("user_roles").find({ user_id: member.user_id }).toArray(), [editor]);
   });
 
+  test("reinitialization does not restore an intentionally revoked built-in permission", async () => {
+    const roleId = uid("role", "READER");
+    const permissionId = uid("permission", "knowledge.read");
+    const key = roleId + ":" + permissionId;
+    const grants = db.collection("role_permissions");
+    assert.ok(await grants.findOne({ _id: key }));
+    try {
+      await grants.deleteOne({ _id: key });
+      await initializeIdentity(db);
+      assert.equal(await grants.findOne({ _id: key }), null);
+    } finally {
+      // Keep tests isolated: the test only removes synthetic fixture data.
+      await grants.updateOne({ _id: key }, {
+        $setOnInsert: { role_id: roleId, permission_id: permissionId },
+      }, { upsert: true });
+    }
+  });
+
   test("restricted historical ADMIN retains its graph permissions through admin edits and restart", async () => {
     const legacy = await users.create({ username: "legacy", password, roles: ["ADMIN"] });
     const legacyRole = "synthetic-restricted-admin";
