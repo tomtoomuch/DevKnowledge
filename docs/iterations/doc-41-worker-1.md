@@ -12,8 +12,8 @@ Date de qualification : 2026-11-29. Périmètre limité au Superviseur ; aucune 
 - PR principale : [#22](https://github.com/tomtoomuch/DevKnowledge/pull/22), ouverte et non fusionnée.
 - PR RNCP dépendante : [#23](https://github.com/tomtoomuch/DevKnowledge/pull/23), aucune modification.
 - CI historique : [#152](https://github.com/tomtoomuch/DevKnowledge/actions/runs/45404582098) réussie sur la baseline (six jobs), **ne qualifie pas les correctifs W1**.
-- PR intermédiaire : à renseigner après ouverture.
-- HEAD final et CI de la PR intermédiaire : à renseigner après qualification.
+- PR intermédiaire : [#25](https://github.com/tomtoomuch/DevKnowledge/pull/25) — Draft, sans fusion.
+- CI W1 en cours de qualification : [Validation du socle #157](https://github.com/tomtoomuch/DevKnowledge/actions/runs/46274027832) ; le SHA final doit être vérifié après cette mise à jour documentaire.
 
 ## Sources et frontière d'autorité
 
@@ -46,11 +46,11 @@ Sources inspectées : PR #22/#21/#23, issue GitHub #16, Linear DOC-41/DOC-40/DOC
 
 ### Protection historique et sémantique RBAC
 
-Le Superviseur n'écrase ni `role_permissions` ni `permissions` pour restaurer des privilèges. Lors de l'initialisation, les grants prédéfinis sont créés **uniquement si le rôle lui-même est nouveau** ; un rôle préexistant est respecté. La création d'un rôle partiellement initialisé lors d'une panne peut nécessiter un diagnostic manuel de ses grants. Une migration explicite des comptes historiques restreints reste soumise au Producer, notamment si l'on souhaite changer l'autorité des collections RBAC.
+La recherche de session rejette également les graphes historiques avec rôles manquants ou inconnus (fail closed). Le Superviseur n'écrase ni `role_permissions` ni `permissions` pour restaurer des privilèges. Lors de l'initialisation, les grants prédéfinis sont créés **uniquement si le rôle lui-même est nouveau** ; un rôle préexistant est respecté. La création d'un rôle partiellement initialisé lors d'une panne peut nécessiter un diagnostic manuel de ses grants. Une migration explicite des comptes historiques restreints reste soumise au Producer, notamment si l'on souhaite changer l'autorité des collections RBAC.
 
 ## Qualification et environnement
 
-- **Test conçu** : scénarios d'échec déterministes (injection via wrapper MongoDB), scénarios historiques réels en MongoDB jetable.
+- **Test conçu** : scénarios d'échec déterministes (injection via wrapper MongoDB), scénarios historiques réels en MongoDB jetable, y compris rôles historiques référencés mais absents.
 - **Test ajouté** : `backend/supervisor/tests/integration/identity-users.test.js`, à exécuter dans le job `docker` sur MongoDB de test ; aucun secret ou compte réel.
 - **Test exécuté** : CI #152 de la baseline uniquement, avant corrections W1. Les nouvelles suites attendent un run Actions de la PR intermédiaire.
 - Les tests Node hors MongoDB sont lancés dans le job `supervisor`; les intégrations nécessitent `SUPERVISOR_TEST_MONGODB_URI` et le Compose jetable du job `docker`.
@@ -58,7 +58,7 @@ Le Superviseur n'écrase ni `role_permissions` ni `permissions` pour restaurer d
 
 ## Fichiers, coordination et opération
 
-Fichiers modifiés par W1 : `backend/supervisor/src/identity-users.js`, `backend/supervisor/src/identity-sessions.js`, `backend/supervisor/src/mongo-session-lookup.js`, `backend/supervisor/tests/integration/identity-users.test.js`, ce rapport. Aucun fichier W2, aucune modification de `chat`, `dev`, `main` ni de la branche RNCP.
+Fichiers modifiés par W1 : `backend/supervisor/src/identity-users.js`, `backend/supervisor/src/identity-sessions.js`, `backend/supervisor/src/mongo-session-lookup.js`, `backend/supervisor/tests/integration/identity-users.test.js`, `backend/supervisor/tests/integration/identity-sessions.test.js`, ce rapport. Aucun fichier W2, aucune modification de `chat`, `dev`, `main` ni de la branche RNCP.
 
 Dépendance W2 : les comptes en `identity_pending` refusent l'introspection (comportement fail-closed) et les clients HTTP doivent relire l'ETag après réponse ambiguë. La Gateway et l'autorisation interne n'ont pas été modifiées. L'activation éventuelle de tests supplémentaires dans les workflows existants relève de W2/Producer ; W1 ne modifie aucun workflow.
 
