@@ -3,7 +3,7 @@
 const { createHash, randomBytes, randomUUID, scrypt: rawScrypt } = require("node:crypto");
 const { promisify } = require("node:util");
 const { BUILTIN_ROLES } = require("./mongo-session-lookup");
-const { usernameKey } = require("./identity-sessions");
+const { usernameKey, hasValidPasswordHash } = require("./identity-sessions");
 const scrypt = promisify(rawScrypt);
 const now = () => new Date(Math.floor(Date.now() / 1000) * 1000);
 const fail = (status, message) => { throw Object.assign(new Error(message), { status }); };
@@ -57,7 +57,14 @@ async function initializeIdentity(db) {
     const roleId = uid("role", code);
     const seeded = await db.collection("roles").updateOne({ _id: roleId }, { $setOnInsert: {
       code, name: code[0] + code.slice(1).toLowerCase(), description: "Built-in local role",
+      identity_seed_pending: true,
     } }, { upsert: true });
+    if (seeded.upsertedCount !== 1) {
+      const existing = await db.collection("roles").findOne({ _id: roleId });
+      if (!existing || Object.hasOwn(existing, "identity_seed_pending")) {
+        throw new Error("Incomplete built-in role initialization; operator review required");
+      }
+    }
     for (const permission of permissions) {
       const permissionId = uid("permission", permission);
       const [resource, action] = permission.split(".");
@@ -71,6 +78,11 @@ async function initializeIdentity(db) {
           $setOnInsert: { role_id: roleId, permission_id: permissionId },
         }, { upsert: true });
       }
+    }
+    if (seeded.upsertedCount === 1) {
+      const completed = await db.collection("roles").updateOne({ _id: roleId, identity_seed_pending: true },
+        { $unset: { identity_seed_pending: "" } });
+      if (completed.matchedCount !== 1) throw new Error("Role initialization marker changed");
     }
   }
   // Recover durable, user-scoped operations only when no administrative writer
@@ -240,9 +252,11 @@ function createUserManagement(db) {
             (status !== "ACTIVE" || !roles.includes("ADMIN"))) {
           let admins = 0;
           for await (const user of users.find({ account_status: "ACTIVE", deleted_at: null })) {
-            if (await canManageUsers(user)) admins++;
+            if (user._id !== current._id && !user.identity_pending &&
+                Number.isSafeInteger(user.revision ?? 1) && (user.revision ?? 1) >= 1 &&
+                hasValidPasswordHash(user.password_hash) && await canManageUsers(user)) admins++;
           }
-          if (admins <= 1) fail(409, "Cannot remove the last active administrator");
+          if (admins === 0) fail(409, "Cannot remove the last active administrator");
         }
       }
       const changes = { updated_at: now(), revision: expected + 1,
