@@ -2,10 +2,10 @@
 
 ## État actuel et prochaines étapes
 
-- [[operations/identity-migration|Migration identité achevée dans le code local : qualification et procédure de bascule]]
+- [[operations/identity-migration|Migration identité DOC-41 : procédure de bascule et récupération D036/D037]]
 - [[iterations/identity-migration-2026-11-24|Qualification de la migration identité — 24 novembre 2026]]
 
-État du code et limites au 24 novembre 2026 : [[roadmap]]. Les rapports datés ci-dessous conservent leurs preuves historiques.
+État du code et limites au 29 novembre 2026 : [[roadmap]]. Les rapports datés ci-dessous conservent leurs preuves historiques.
 
 - [Suivi des tickets Linear DOC](https://linear.app/documentation-perso/team/DOC/all)
 - [[iterations/issue-16-supervisor-session-store|Reprise des sessions du Superviseur — PR #21]]
@@ -23,9 +23,13 @@
 - [[operations/monitoring|Monitoring — santé des services via la Gateway]]
 - [[architecture/knowledge-concurrency|Révisions et écritures conditionnelles]]
 
+- [[iterations/doc-41-producer-convergence|DOC-41 — qualification consolidée W1/W2, CI #168/#169 et risques]]
+- [[iterations/doc-41-worker-1|Rapport historique Worker 1 et verdict final]]
+- [[iterations/doc-41-worker-2|Rapport historique Worker 2 et verdict final]]
+
 ## Implémentation et référentiel
 
-- [[architecture/gateway-kms|Gateway → KMS : contrat du relais et diagnostic]]
+- [[architecture/gateway-kms|Gateway → Superviseur/KMS : contrat du relais et readiness native]]
 - [[architecture/kms-knowledge-crud|KMS : architecture, contrat CRUD et vérification manuelle]]
 - [[iterations/iteration-1-kms-crud|Itération 1 : livraison et résultats historiques des tests]]
 - [[DevKnowledge_MLD_3NF_v0.2|Modèle logique candidat 3NF — 56 tables, non intégralement implémentées]]
