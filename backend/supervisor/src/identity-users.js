@@ -55,7 +55,7 @@ async function initializeIdentity(db) {
   await db.collection("sessions").createIndex({ expires_at: 1 }, { expireAfterSeconds: 0, name: "expiry" });
   for (const [code, permissions] of Object.entries(BUILTIN_ROLES)) {
     const roleId = uid("role", code);
-    await db.collection("roles").updateOne({ _id: roleId }, { $setOnInsert: {
+    const seeded = await db.collection("roles").updateOne({ _id: roleId }, { $setOnInsert: {
       code, name: code[0] + code.slice(1).toLowerCase(), description: "Built-in local role",
     } }, { upsert: true });
     for (const permission of permissions) {
@@ -64,10 +64,19 @@ async function initializeIdentity(db) {
       await db.collection("permissions").updateOne({ _id: permissionId }, { $setOnInsert: {
         code: permission, resource, action,
       } }, { upsert: true });
-      await db.collection("role_permissions").updateOne({ _id: roleId + ":" + permissionId }, {
-        $setOnInsert: { role_id: roleId, permission_id: permissionId },
-      }, { upsert: true });
+      // Existing RBAC grants can be intentionally restricted. Never re-grant
+      // revoked permissions when the Supervisor restarts.
+      if (seeded.upsertedCount === 1) {
+        await db.collection("role_permissions").updateOne({ _id: roleId + ":" + permissionId }, {
+          $setOnInsert: { role_id: roleId, permission_id: permissionId },
+        }, { upsert: true });
+      }
     }
+  }
+  // Recover durable, user-scoped operations only when no administrative writer
+  // is active. A crashed writer's persistent mutex requires manual release.
+  if (await db.collection("users").findOne({ identity_pending: { $exists: true } }, { projection: { _id: 1 } })) {
+    await createUserManagement(db).guarded(async () => {});
   }
 }
 
@@ -90,11 +99,66 @@ function createUserManagement(db) {
     if (!user) fail(404, "User not found");
     return user;
   }
-  async function syncRoles(id, roles) {
-    await db.collection("user_roles").deleteMany({ user_id: id });
-    for (const role of roles) {
-      const roleId = uid("role", role);
-      await db.collection("user_roles").insertOne({ _id: id + ":" + roleId, user_id: id, role_id: roleId, assigned_at: now() });
+  async function legacyPermissions(user) {
+    const links = await db.collection("user_roles").find({ user_id: user._id }).limit(100).toArray();
+    const roleDocs = await db.collection("roles")
+      .find({ _id: { $in: links.map(link => link.role_id) } }).limit(100).toArray();
+    const known = roleDocs.filter(role => Object.hasOwn(BUILTIN_ROLES, role.code));
+    const grants = await db.collection("role_permissions")
+      .find({ role_id: { $in: known.map(role => role._id) } }).limit(500).toArray();
+    const permissions = await db.collection("permissions")
+      .find({ _id: { $in: grants.map(grant => grant.permission_id) } }).limit(500).toArray();
+    const permitted = new Set(known.flatMap(role => BUILTIN_ROLES[role.code]));
+    return new Set(permissions.map(permission => permission.code).filter(code => permitted.has(code)));
+  }
+  async function canManageUsers(user) {
+    if (!user || user.account_status !== "ACTIVE" || user.deleted_at) return false;
+    const codes = await rolesFor(user);
+    if (!codes.includes("ADMIN")) return false;
+    return Array.isArray(user.role_codes) ? codes.every(code => Object.hasOwn(BUILTIN_ROLES, code))
+      : (await legacyPermissions(user)).has("users.manage");
+  }
+  // A role assignment is historical data. Retain its _id, assigned_at and
+  // metadata if the role code is retained; only add/remove actual differences.
+  async function syncRoles(id, desired) {
+    const links = await db.collection("user_roles").find({ user_id: id }).limit(100).toArray();
+    const roleDocs = await db.collection("roles")
+      .find({ _id: { $in: links.map(link => link.role_id) } }).limit(100).toArray();
+    const byId = new Map(roleDocs.map(role => [role._id, role.code]));
+    const retained = new Set();
+    for (const link of links) {
+      const code = byId.get(link.role_id);
+      if (desired.includes(code)) retained.add(code);
+      else await db.collection("user_roles").deleteOne({ _id: link._id, user_id: id });
+    }
+    for (const code of desired) {
+      if (retained.has(code)) continue;
+      const roleId = uid("role", code);
+      await db.collection("user_roles").updateOne({ user_id: id, role_id: roleId }, {
+        $setOnInsert: { _id: id + ":" + roleId, user_id: id, role_id: roleId, assigned_at: now() },
+      }, { upsert: true });
+    }
+  }
+  async function reconcilePending() {
+    // Limit the scan and fail rather than treating an incomplete scan as done.
+    const pending = await users.find({ identity_pending: { $exists: true } }).limit(1001).toArray();
+    if (pending.length > 1000) throw new Error("Identity reconciliation requires operator review");
+    for (const user of pending) {
+      const marker = user.identity_pending;
+      if (!marker || marker.revision !== user.revision ||
+          typeof marker.sync_roles !== "boolean" ||
+          (marker.sync_roles && (!Array.isArray(user.role_codes) ||
+            user.role_codes.some(code => !Object.hasOwn(BUILTIN_ROLES, code))))) {
+        throw new Error("Inconsistent identity recovery marker");
+      }
+      // Revision mismatch prevents old cookies from regaining access even when
+      // session removal fails. Introspection also denies pending identities.
+      await db.collection("sessions").deleteMany({ user_id: user._id });
+      if (marker.sync_roles) await syncRoles(user._id, user.role_codes);
+      const done = await users.updateOne({
+        _id: user._id, revision: marker.revision, identity_pending: marker,
+      }, { $unset: { identity_pending: "" } });
+      if (done.matchedCount !== 1) throw new Error("Identity reconciliation raced with another writer");
     }
   }
   async function create(payload) {
@@ -106,9 +170,12 @@ function createUserManagement(db) {
     const stamp = now();
     const user = { _id: randomUUID(), username: key, username_key: key, email: null,
       password_hash: encoded, oidc_issuer: null, oidc_subject: null, account_status: "ACTIVE",
-      created_at: stamp, updated_at: stamp, last_login_at: null, revision: 1, role_codes: roles, deleted_at: null };
+      created_at: stamp, updated_at: stamp, last_login_at: null, revision: 1, role_codes: roles,
+      deleted_at: null, identity_pending: { revision: 1, sync_roles: true } };
     await users.insertOne(user);
-    await syncRoles(user._id, roles);
+    // The marker is persisted atomically with the account: a failed projection
+    // can be replayed after restart without creating a second account.
+    await reconcilePending();
     return publicUser(user);
   }
   // No automatic lease stealing: a suspended writer must never resume after
@@ -125,8 +192,12 @@ function createUserManagement(db) {
       if (error.code === 11000) fail(409, "Account administration busy; retry later");
       throw error;
     }
-    try { return await operation(); }
-    finally { await mutex.updateOne({ _id: "admin", owner }, { $unset: { owner: "", acquired_at: "" } }); }
+    try {
+      await reconcilePending();
+      return await operation();
+    } finally {
+      await mutex.updateOne({ _id: "admin", owner }, { $unset: { owner: "", acquired_at: "" } });
+    }
   }
   async function mutate(id, expected, actor, payload, kind, reauthorize) {
     let encoded;
@@ -148,21 +219,36 @@ function createUserManagement(db) {
       const oldRoles = await rolesFor(current);
       const roles = kind === "delete" ? [] : payload.roles ?? oldRoles;
       const status = kind === "delete" ? "DELETED" : payload.account_status ?? current.account_status;
+      const rolesChanged = kind === "delete" || (kind === "patch" && payload.roles !== undefined &&
+        (roles.length !== oldRoles.length || roles.some(role => !oldRoles.includes(role))));
+      if (rolesChanged && kind !== "delete" && !Array.isArray(current.role_codes)) {
+        // Retaining a restricted legacy role while converting the whole account
+        // to built-in grants would silently broaden its permissions.
+        const granted = await legacyPermissions(current);
+        const retained = oldRoles.filter(role => roles.includes(role));
+        if (retained.some(role => BUILTIN_ROLES[role].some(permission => !granted.has(permission)))) {
+          fail(409, "Restricted legacy roles require explicit migration review");
+        }
+      }
       if (kind !== "password") {
         if (current._id === actor && (status !== "ACTIVE" || !roles.includes("ADMIN"))) fail(409, "Cannot disable or demote the current administrator");
         if (current.account_status === "ACTIVE" && oldRoles.includes("ADMIN") &&
             (status !== "ACTIVE" || !roles.includes("ADMIN"))) {
           let admins = 0;
           for await (const user of users.find({ account_status: "ACTIVE", deleted_at: null })) {
-            if ((await rolesFor(user)).includes("ADMIN")) admins++;
+            if (await canManageUsers(user)) admins++;
           }
           if (admins <= 1) fail(409, "Cannot remove the last active administrator");
         }
       }
-      const changes = { updated_at: now(), revision: expected + 1 };
+      const changes = { updated_at: now(), revision: expected + 1,
+        identity_pending: { revision: expected + 1, sync_roles: rolesChanged } };
       if (kind === "password") changes.password_hash = encoded;
       else {
-        Object.assign(changes, { role_codes: [...roles].sort(), account_status: status });
+        changes.account_status = status;
+        // Never modernize a restricted legacy account as a side effect of a
+        // username/status change or a no-op roles update.
+        if (rolesChanged) changes.role_codes = [...roles].sort();
         if (payload.username !== undefined) changes.username = changes.username_key = usernameKey(payload.username);
         if (kind === "delete") Object.assign(changes, { password_hash: null, deleted_at: now() });
       }
@@ -170,8 +256,7 @@ function createUserManagement(db) {
       const updated = await users.findOneAndUpdate({ _id: current._id, account_status: { $ne: "DELETED" }, ...guard },
         { $set: changes }, { returnDocument: "after" });
       if (!updated) fail(412, "Revision changed");
-      await db.collection("sessions").deleteMany({ user_id: current._id });
-      if (kind !== "password") await syncRoles(current._id, roles);
+      await reconcilePending();
       return publicUser(updated);
     });
   }
@@ -189,7 +274,11 @@ async function bootstrapAdmin(db, username, password) {
   const management = createUserManagement(db);
   return management.guarded(async () => {
     if (await db.collection("users").countDocuments({})) fail(409, "An account already exists: bootstrap forbidden");
-    await db.collection("auth_bootstrap").insertOne({ _id: "initial-admin", created_at: now() });
+    // A previous crash may have left only the marker. With no users and a
+    // safely acquired administrative mutex, retry is allowed and idempotent.
+    await db.collection("auth_bootstrap").updateOne({ _id: "initial-admin" }, {
+      $setOnInsert: { created_at: now() },
+    }, { upsert: true });
     return management.create({ username, password, roles: ["ADMIN"] });
   });
 }
