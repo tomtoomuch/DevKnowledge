@@ -1,0 +1,325 @@
+"""P4.0: isolated latency characterization; never touch a real project.
+Requires a dedicated Linux Docker runner with sudo, nsenter and tc.
+Incomplete evidence is NON_VERIFIED, not PASS.
+"""
+import argparse
+import contextlib
+import ipaddress
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import time
+from uuid import uuid4
+
+ROOT = Path(__file__).resolve().parents[1]
+SERVICES = {"api-gateway", "api-kms", "supervisor", "mongodb", "frontend"}
+PREFIX = "devknowledge-readiness-latency-test-"
+PORTS = {("api-gateway", "supervisor"): 9109, ("api-gateway", "api-kms"): 8000,
+         ("supervisor", "mongodb"): 27017, ("api-kms", "mongodb"): 27017}
+
+
+class Unverified(RuntimeError):
+    pass
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--offline", action="store_true")
+    args = parser.parse_args()
+    project = PREFIX + uuid4().hex[:12]
+    directory = ROOT / "test-results" / project
+    directory.mkdir(parents=True)
+    env = {k: v for k, v in os.environ.items() if not k.startswith(
+        ("COMPOSE_", "DOCKER_", "MONGODB_", "MONGO_INITDB_", "GATEWAY_", "KMS_",
+         "SUPERVISOR_", "AUTH_", "FRONTEND_", "RESTORED_"))}
+    settings = dict(line.split("=", 1) for line in (ROOT / "tests/stabilization.env").read_text().splitlines()
+                    if line and not line.startswith("#"))
+    env.update(settings)
+    # Force the local daemon; do not inherit an external Docker context.
+    env["DOCKER_HOST"] = "unix:///var/run/docker.sock"
+    compose = ["docker", "compose", "--env-file", str(ROOT / "tests/stabilization.env"),
+               "-p", project, "-f", str(ROOT / "compose.yaml"),
+               "-f", str(ROOT / "tests/compose.identity.yaml"),
+               "-f", str(ROOT / "tests/compose.readiness-latency.yaml")]
+    report = {"project": project, "offline": args.offline, "checks": [], "success": False}
+    started = False
+    cookie = None
+
+    def run(cmd, *, stdin=None, timeout=60, extra=None, check=True):
+        result = subprocess.run(cmd, cwd=ROOT, env={**env, **(extra or {})},
+                                input=stdin, text=True, capture_output=True, timeout=timeout)
+        if check and result.returncode:
+            # Never include command arguments or raw stdout: fixture cookie may be present.
+            raise RuntimeError(f"{cmd[0]} returned {result.returncode}")
+        return result
+
+    def output(cmd, **kwargs):
+        return run(cmd, **kwargs).stdout.strip()
+
+    def record(id_, verdict, **values):
+        entry = {"id": id_, "verdict": verdict, **values}
+        report["checks"].append(entry)
+        print(json.dumps(entry), flush=True)
+
+    def verify(condition, message):
+        if not condition:
+            raise RuntimeError(message)
+
+    def preflight():
+        if os.name != "posix" or not all(shutil.which(x) for x in ("sudo", "nsenter", "ip", "tc", "unshare")):
+            raise Unverified("Linux host tools missing")
+        run(["sudo", "-n", "true"])
+        report["kernel"] = output(["uname", "-r"])
+        report["docker"] = output(["docker", "version", "--format", "{{.Server.Version}}"])
+        report["compose"] = output(["docker", "compose", "version", "--short"])
+        # Private ephemeral namespace; loopback never refers to runner networking.
+        cmd = ["sudo", "-n", "unshare", "--net", "--", "sh", "-ec",
+               "ip link set lo up; tc qdisc add dev lo root netem delay 10ms; "
+               "tc -j qdisc show dev lo; tc qdisc del dev lo root"]
+        result = run(cmd, check=False)
+        if result.returncode or "netem" not in result.stdout:
+            raise Unverified("netem preflight failed")
+        record("PREFLIGHT", "PASS", netem=True)
+
+    def inspect(service):
+        verify(service in SERVICES, "unknown service")
+        cid = output(compose + ["ps", "-q", service])
+        verify(bool(re.fullmatch(r"[a-f0-9]{64}", cid)), "ambiguous container")
+        obj = json.loads(output(["docker", "inspect", cid]))[0]
+        labels = obj["Config"]["Labels"]
+        verify(labels["com.docker.compose.project"] == project and
+               labels["com.docker.compose.service"] == service, "container ownership mismatch")
+        verify(obj["State"]["Running"] and obj["State"]["Pid"] > 1, "container not running")
+        verify(not obj["HostConfig"].get("PortBindings"), "host port found")
+        for mount in obj["Mounts"]:
+            if mount["Type"] == "volume":
+                verify(mount["Name"].startswith(project + "_"), "foreign volume")
+            else:
+                verify(mount["Type"] == "bind" and not mount["RW"] and
+                       Path(mount["Source"]).resolve().is_relative_to(ROOT / "backend/mongodb"),
+                       "unexpected mount")
+        for name in obj["NetworkSettings"]["Networks"]:
+            net = json.loads(output(["docker", "network", "inspect", name]))[0]
+            verify(net["Internal"] and net["Labels"]["com.docker.compose.project"] == project,
+                   "foreign or external network")
+        return obj
+
+    def ns(service, expected=None):
+        obj = inspect(service)
+        pid = obj["State"]["Pid"]
+        # Revalidate identity and namespace inode before each command.
+        inode = os.stat(f"/proc/{pid}/ns/net").st_ino
+        verify(inode != os.stat("/proc/self/ns/net").st_ino, "host namespace")
+        identity = (obj["Id"], pid, inode)
+        if expected is not None:
+            verify(identity == expected, "target changed")
+        return identity, ["sudo", "-n", "nsenter", "--target", str(pid), "--net", "--"]
+
+    @contextlib.contextmanager
+    def delay(source, target, ms, *, dns=False):
+        ident, cmd = ns(source)
+        if dns:
+            # Docker embedded resolver is normally on loopback; verify actual config.
+            resolver = output(compose + ["exec", "-T", source, "cat", "/etc/resolv.conf"])
+            addresses = re.findall(r"^nameserver\s+(\S+)", resolver, re.M)
+            if addresses != ["127.0.0.11"]:
+                raise Unverified("unexpected DNS resolver")
+            dev, dest, port = "lo", "127.0.0.11", 53
+            # Docker may DNAT the resolver to a high port before qdisc.
+            # Match destination IP (all traffic to this resolver only).
+        else:
+            target_obj = inspect(target)
+            dest = target_obj["NetworkSettings"]["Networks"][project + "_internal"]["IPAddress"]
+            ipaddress.IPv4Address(dest)
+            routes = json.loads(output(cmd + ["ip", "-j", "route", "get", dest]))
+            verify(len(routes) == 1, "ambiguous route")
+            dev, port = routes[0]["dev"], PORTS[(source, target)]
+        verify(bool(re.fullmatch(r"[a-zA-Z0-9_.-]+", dev)), "invalid interface")
+        before = json.loads(output(cmd + ["tc", "-j", "qdisc", "show", "dev", dev]))
+        if any(q["kind"] not in ("noqueue",) for q in before):
+            raise Unverified("existing qdisc cannot safely be replaced")
+        installed = False
+        try:
+            ns(source, ident)
+            run(cmd + ["tc", "qdisc", "add", "dev", dev, "root", "handle", "1:",
+                       "prio", "bands", "3", "priomap", *(["0"] * 16)])
+            installed = True
+            run(cmd + ["tc", "qdisc", "add", "dev", dev, "parent", "1:3",
+                       "handle", "30:", "netem", "delay", f"{ms}ms", "limit", "1000"])
+            match = ["match", "ip", "dst", dest + "/32"]
+            if not dns:
+                match += ["match", "ip", "protocol", "6", "0xff",
+                          "match", "ip", "dport", str(port), "0xffff"]
+            run(cmd + ["tc", "filter", "add", "dev", dev, "protocol", "ip",
+                       "parent", "1:", "prio", "10", "u32", *match, "flowid", "1:3"])
+
+            def counters():
+                ns(source, ident)
+                rows = json.loads(output(cmd + ["tc", "-s", "-j", "qdisc", "show", "dev", dev]))
+                row = next(q for q in rows if q.get("handle") == "30:")
+                return int(row.get("packets", row.get("stats", {}).get("packets", 0)))
+
+            initial = counters()
+            yield lambda: counters() - initial
+        finally:
+            if installed:
+                ns(source, ident)
+                run(cmd + ["tc", "qdisc", "del", "dev", dev, "root", "handle", "1:"])
+                after = json.loads(output(cmd + ["tc", "-j", "qdisc", "show", "dev", dev]))
+                verify(all(q["kind"] == "noqueue" for q in after), "qdisc cleanup failed")
+
+    client = (ROOT / "tests/readiness_latency.js").read_text()
+
+    def measure(phase="measure", n=1):
+        extra = {"LATENCY_PHASE": phase, "LATENCY_CONCURRENCY": str(n)}
+        if phase == "outage":
+            extra["LATENCY_COOKIE"] = cookie
+        cmd = compose + ["exec", "-T", "-e", "LATENCY_PHASE", "-e", "LATENCY_CONCURRENCY"]
+        if phase == "outage":
+            cmd += ["-e", "LATENCY_COOKIE"]
+        return json.loads(output(cmd + ["api-gateway", "node", "-"], stdin=client,
+                                 extra=extra, timeout=40))
+
+    def recover():
+        start = time.monotonic()
+        while True:
+            result = measure()
+            if result["results"][0]["status"] == 200:
+                elapsed = time.monotonic() - start
+                verify(elapsed <= 10, "readiness recovery over 10s")
+                return elapsed * 1000
+            verify(time.monotonic() - start < 10, "readiness did not recover")
+            time.sleep(.2)
+
+    def health(target, budget):
+        start = time.monotonic()
+        while True:
+            state = inspect("api-gateway")["State"]["Health"]
+            if state["Status"] == target:
+                return (time.monotonic() - start) * 1000
+            verify(time.monotonic() - start < budget, "Docker health transition timeout")
+            time.sleep(.25)
+
+    def traffic(id_, source, target, ms, repeats, expected):
+        with delay(source, target, ms) as packets:
+            results = []
+            for _ in range(repeats):
+                row = measure()
+                verify(row["live"]["status"] == 200, "Gateway liveness failed")
+                r = row["results"][0]
+                verify(r["status"] in expected, "unexpected readiness status")
+                verify(r["ms"] <= 4500, "Gateway deadline exceeded")
+                results.append(r)
+            count = packets()
+            verify(count > 0, "injection not observed")
+        recovery = recover()
+        record(id_, "PASS", source=source, target=target, injected_delay_ms=ms,
+               packets=count, observations=results, recovery_ms=recovery)
+
+    try:
+        preflight()
+        config = json.loads(output(compose + ["config", "--format", "json"]))
+        verify(set(config["services"]) == SERVICES, "unexpected services")
+        verify(all(not s.get("ports") and not s.get("privileged") and not s.get("cap_add")
+                   for s in config["services"].values()), "unsafe service configuration")
+        verify(all(n.get("internal") and not n.get("external") and n["name"].startswith(project + "_")
+                   for n in config["networks"].values()), "unsafe network")
+        verify(all(not v.get("external") and v["name"].startswith(project + "_")
+                   for v in config["volumes"].values()), "unsafe volume")
+        verify(config["services"]["supervisor"]["read_only"] and
+               "ALL" in config["services"]["supervisor"]["cap_drop"], "guard weakened")
+        verify(config["services"]["supervisor"]["environment"]["SUPERVISOR_NETWORK_GUARD"] == "required"
+               and config["services"]["api-kms"]["environment"]["KMS_NETWORK_GUARD"] == "required",
+               "network guard disabled")
+        verify(config["services"]["api-gateway"]["healthcheck"]["interval"] == "15s",
+               "non-nominal health interval")
+        if not args.offline:
+            run(compose + ["build"], timeout=900)
+        for service in config["services"].values():
+            run(["docker", "image", "inspect", service["image"]])
+        started = True
+        run(compose + ["up", "-d", "--no-build", "--pull", "never", "--wait"], timeout=180)
+        report["images"] = {s: inspect(s)["Image"] for s in SERVICES}
+        run(compose + ["exec", "-T", "supervisor", "node", "src/bootstrap-admin.js"],
+            stdin=json.dumps({"username":"admin","password":"identity-test-password-only"}))
+        cookie = measure("login")["cookie"]
+        for n in [1,5,10,25]:
+            row = measure(n=n)
+            verify(all(x["status"] == 200 for x in row["results"]), "nominal concurrent probe failed")
+            record("N3-concurrency", "PASS", n=n, observations=row["results"],
+                   mongo_operation_count=None, residual_operations=None)
+        for id_, source, target in [("RLT-05.1","api-gateway","supervisor"),
+                                     ("RLT-05.2","api-gateway","api-kms")]:
+            for ms, n, expected in [(100,5,{200}),(500,5,{200}),(3500,10,{200,503}),
+                                    (3900,10,{200,503}),(4100,10,{503}),(6000,5,{503})]:
+                traffic(id_,source,target,ms,n,expected)
+        for id_,source in [("RLT-05.3","supervisor"),("RLT-05.4","api-kms")]:
+            for ms,n in [(500,5),(1500,5),(2300,10),(2700,10),(4000,5)]:
+                # The injected one-way delay is not equivalent to MongoDB operation time.
+                traffic(id_,source,"mongodb",ms,n,{200,503} if ms<4000 else {503})
+        for i in range(3):
+            health("healthy",45)
+            with delay("api-gateway","supervisor",6000) as packets:
+                unhealthy=health("unhealthy",65)
+                verify(packets()>0,"healthcheck traffic not observed")
+                record("RLT-07.1","PASS",cycle=i,transition_ms=unhealthy)
+            ready_ms=recover()
+            healthy_ms=health("healthy",45)
+            record("RLT-07.2","PASS",cycle=i,readiness_ms=ready_ms,health_ms=healthy_ms)
+        # DNS must be proven by both filter counters AND measured resolver delay.
+        try:
+            with delay("supervisor",None,1500,dns=True) as packets:
+                start=time.monotonic()
+                result=run(compose+["exec","-T","supervisor","node","-e",
+                    "require('node:dns').lookup('api-gateway',{family:4},e=>{if(e)process.exitCode=1})"],timeout=15,check=False)
+                elapsed=(time.monotonic()-start)*1000
+                if packets()<=0 or elapsed<1000 or result.returncode:
+                    raise Unverified("actual resolver delay not demonstrated")
+                row=measure()
+                verify(row["results"][0]["status"] in (200,503),"unexpected DNS readiness")
+                # A non-Gateway peer must be rejected even with the correct fixture key.
+                run(compose+["exec","-T","-e","SUPERVISOR_GATEWAY_KEY","api-kms","python","-c",
+                    "import os,urllib.request,urllib.error\ntry:\n urllib.request.urlopen(urllib.request.Request('http://supervisor:9109/internal/v1/health/ready',headers={'x-service-key':os.environ['SUPERVISOR_GATEWAY_KEY']}),timeout=8)\nexcept urllib.error.HTTPError as e:\n assert e.code==404\nelse:\n raise RuntimeError('unexpected authorization')"],timeout=15)
+                record("RLT-06.1","PASS",resolver_elapsed_ms=elapsed,packets=packets(),observations=row)
+            recover()
+            with delay("api-kms",None,1500,dns=True) as packets:
+                run(compose+["stop","supervisor"],timeout=90)
+                try:
+                    rows=measure("outage")
+                    verify([x["status"] for x in rows]==[200,503,503,503],"fallback or incorrect outage response")
+                    if packets()<=0:
+                        raise Unverified("combined DNS degradation not observed")
+                    record("RLT-06.2","PASS",observations=rows,packets=packets())
+                finally:
+                    run(compose+["start","supervisor"],timeout=90)
+            recover()
+        except Unverified as exc:
+            record("RLT-06.1/2","NON_VERIFIED",reason=str(exc))
+        # No claim of exact MongoDB operation counts or cancellation without instrumentation.
+        record("N3-residual","NON_VERIFIED",reason="real operation counts and residual work not instrumented")
+        record("RLT-07.3","NON_VERIFIED" if any(x["verdict"]=="NON_VERIFIED" for x in report["checks"]) else "PASS",
+               offline=args.offline)
+        report["success"]=all(x["verdict"]=="PASS" for x in report["checks"])
+    except Unverified as exc:
+        record("PREFLIGHT_OR_INJECTION","NON_VERIFIED",reason=str(exc))
+    except Exception as exc:
+        record("EXECUTION","FAIL",reason=str(exc))
+    finally:
+        if started:
+            result=run(compose+["down","--volumes","--remove-orphans"],timeout=180,check=False)
+            remaining=output(["docker","ps","-aq","--filter","label=com.docker.compose.project="+project])
+            volumes=output(["docker","volume","ls","-q","--filter","label=com.docker.compose.project="+project])
+            networks=output(["docker","network","ls","-q","--filter","label=com.docker.compose.project="+project])
+            clean=result.returncode==0 and not (remaining or volumes or networks)
+            record("CLEANUP","PASS" if clean else "FAIL")
+            report["success"]=report["success"] and clean
+        (directory/"summary.json").write_text(json.dumps(report,indent=2),encoding="utf-8")
+    print("Report:", directory/"summary.json")
+    return 0 if report["success"] else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,18 @@
+# Test-only: compose.yaml + compose.identity.yaml + this overlay.
+services:
+  api-gateway:
+    healthcheck:
+      interval: 15s
+      start_period: 10s
+  api-kms:
+    healthcheck:
+      interval: 15s
+      start_period: 10s
+  supervisor:
+    healthcheck:
+      interval: 15s
+      start_period: 5s
+  mongodb:
+    healthcheck:
+      interval: 10s
+      start_period: 30s
