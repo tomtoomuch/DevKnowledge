@@ -107,9 +107,10 @@ test("Supervisor timeout is bounded and reported as 503", async () => {
 });
 
 test("Supervisor outage and recovery change readiness without a restart", async () => {
+  const port = supervisorServer.address().port;
   await stop(supervisorServer);
   await request(app).get("/health/ready").expect(503);
-  await listen(supervisorServer);
+  await new Promise(resolve => supervisorServer.listen(port, "127.0.0.1", resolve));
   await request(app).get("/health/ready").expect(200);
   kmsMode = "down";
   await request(app).get("/health/ready").expect(503);
