@@ -2,6 +2,7 @@
 
 const { createMongoSessionLookup } = require("./mongo-session-lookup");
 const { createAuthorizationHandler } = require("./supervisor-authorization");
+const { createIdentityReadinessHandler } = require("./identity-readiness");
 
 const MODES = new Set(["disabled", "shadow", "active"]);
 const HOST = /^[a-zA-Z0-9][a-zA-Z0-9.-]{0,252}$/;
@@ -26,7 +27,7 @@ async function startIdentityAuthority({
   peerGuard,
 } = {}) {
   if (!MODES.has(mode)) throw new Error("Unsupported Supervisor identity mode");
-  if (mode === "disabled") return { authorizationHandler: null, close: async () => {} };
+  if (mode === "disabled") return { authorizationHandler: null, readinessHandler: null, close: async () => {} };
   if (typeof MongoClient !== "function") throw new Error("MongoDB driver required");
   const { SUPERVISOR_GATEWAY_KEY: gatewayKey, SUPERVISOR_KMS_TOKEN_KEY: kmsKey,
     MONGODB_USERNAME: username, MONGODB_PASSWORD: password,
@@ -85,7 +86,8 @@ async function startIdentityAuthority({
         ? handler(req, res) : identityHandler ? identityHandler(req, res)
           : res.writeHead(404).end(JSON.stringify({ detail: "Not found" }));
     };
-    return { authorizationHandler, identityHandler: identityHandler ? authorizationHandler : null,
+    const readinessHandler = createIdentityReadinessHandler({ mode, db, gatewayKey, peerGuard });
+    return { authorizationHandler, identityHandler: identityHandler ? authorizationHandler : null, readinessHandler,
       close: async () => client.close() };
   } catch {
     await client.close();

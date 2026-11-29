@@ -24,12 +24,36 @@ async function login(username, status = 200, secret = password) {
 }
 async function main() {
   const phase = process.env.IDENTITY_TEST_PHASE || "initial";
+  const supervisor = "http://supervisor:9109";
+  const serviceHeaders = { "x-service-key": process.env.SUPERVISOR_GATEWAY_KEY };
+  const readyPath = "/internal/v1/health/ready";
+  if (["mongo-outage", "identity-denied", "readiness-recovery"].includes(phase)) {
+    const ready = phase === "readiness-recovery";
+    const kmsReady = phase !== "mongo-outage";
+    await call("/health", { origin: "http://api-kms:8000" });
+    await call("/health/ready", { origin: "http://api-kms:8000", status: kmsReady ? 200 : 503 });
+    await call("/health");
+    const direct = await call(readyPath, { origin: supervisor, headers: serviceHeaders, status: ready ? 200 : 503 });
+    assert.deepEqual(direct.data, ready ? { status: "ok", service: "supervisor", mode: "active", dependency: "mongodb" } :
+      { status: "error", service: "supervisor" });
+    const gateway = await call("/health/ready", { status: ready ? 200 : 503 });
+    assert.deepEqual(gateway.data, ready ? { status: "ok", service: "api-gateway", dependencies: { kms: "ok", supervisor: "ok" } } :
+      { status: "error", service: "api-gateway" });
+    checks.push("direct Supervisor readiness and Gateway readiness agree; KMS readiness independently checked");
+    return;
+  }
   if (phase === "outage") {
+    await call("/health");
+    await call("/health/ready", { status: 503 });
+    await call("/health/ready", { origin: "http://api-kms:8000" });
     await call("/api/v1/knowledges", { cookie: oldCookie, status: 503 });
     await call("/api/v1/auth/me", { cookie: oldCookie, status: 503 });
     checks.push("Supervisor outage denies access without fallback");
     return;
   }
+  await call("/health/ready");
+  await call(readyPath, { origin: supervisor, headers: serviceHeaders });
+  await call(readyPath, { origin: supervisor, status: 401 });
   const historical = await call("/api/v1/auth/me", { cookie: oldCookie });
   assert.equal(historical.data.username, "legacy-reader");
   assert.deepEqual(historical.data.permissions, ["knowledge.read"]);

@@ -137,3 +137,30 @@ La matrice doit être **réévaluée au HEAD final** : un run antérieur ne qual
 - Contribution : [PR #24](https://github.com/tomtoomuch/DevKnowledge/pull/24), [CI #154](https://github.com/tomtoomuch/DevKnowledge/actions/runs/46273843562). Consulter cette exécution pour le décompte final jobs, preuves et artefacts.
 - La CI s'exécute sur des runners GitHub Actions et des projets Compose jetables. Aucun test sur le Windows réel n'a été lancé ici ; aucun secret ou volume utilisateur n'a été manipulé.
 - **Verdict provisoire : NO-GO CONTRIBUTION tant que le dernier HEAD et la CI Docker ne sont pas qualifiés.** Une validation verte suivie d'un arbitrage sur la sonde du Superviseur permettrait de recommander **GO CONTRIBUTION**, sans autorisation de fusion.
+
+
+## 8. Qualification complémentaire R-W2-01 à 03 (mandat étendu)
+
+Base acceptée par le Producer : CI #159, HEAD `137ba08d7150efc4e6c8cb0483be5c665547b0f1`, six jobs verts, 97 tests Gateway, 90,18 % instructions. A06 et A07 acceptées ; DOC-23 hors périmètre. Les constats historiques ci-dessus sont conservés comme historique et ne décrivent plus le contrat courant.
+
+### Contrat natif
+
+- `GET /internal/v1/health/ready` : route interne du Superviseur, garde réseau existante et clé Gateway comparée en temps constant. Méthode ou URL incorrecte et peer refusé : 404 ; clé invalide : 401. Mode active après initialisation réussie : 200 avec `status: ok, service: supervisor, mode: active, dependency: mongodb`. Échec : 503 générique sans détails internes. Shadow authentifié : 503 ; disabled : route non montée (404). Liveness /health inchangée.
+- Lecture non destructive findOne, projection _id uniquement, sur sessions, users, user_roles, roles, role_permissions, permissions, auth_bootstrap et identity_admin_mutex. Un résultat vide est acceptable, notamment avant bootstrap. Aucun cookie, token ou document synthétique. Délai CSOT par opération 2500 ms ; sondes concurrentes mutualisées. Aucun changement de droits, de RBAC ou de contenu par le runtime.
+- Gateway exige le nouveau 200 et le payload attendu ; ancien 401 ne vaut plus readiness. Legacy conserve son relais KMS. Aucun changement Compose/workflow.
+- Limites : atteste les lectures autorisées et le mode actif, pas la complétude des données, les droits d'écriture, la validité métier des rôles, les marqueurs identity_pending ou les états de verrou. Aucun déverrouillage ou contournement du démarrage : si W1 refuse de démarrer, le Gateway constate la panne. La convergence W1 reste à requalifier par le Producer. Un namespace vide ou absent peut répondre à findOne ; la sonde n'est pas un audit de schéma.
+
+### Qualification prévue dans la CI existante
+
+Tests Gateway et nouveau fichier Supervisor dédié : succès, erreurs de collection, panne générale simulée, reprise, garde/clé/routage, shadow/disabled, liveness et legacy. Script Compose existant étendu : retrait puis restauration du seul privilège find sur sessions du rôle supervisorIdentityOwner, avec KMS prêt et liveness Supervisor/Gateway vérifiées ; arrêt global MongoDB distinct, reprise sans redémarrage des services, arrêt/reprise Supervisor. Les mutations de privilège ne concernent que le projet jetable unique ; restauration en finally. Les phases nominale et offline utilisent les mêmes scénarios. Aucun volume ni secret réel.
+
+### Inventaire complémentaire
+
+- Supervisor : server.js, identity-runtime.js (montage seulement), peer-guard.js (commentaire), nouveau identity-readiness.js et tests/identity-readiness.test.js.
+- Gateway : src/readiness.js et tests/readiness.test.js.
+- Qualification : scripts/check_identity_migration.py, tests/identity_roundtrip.js.
+- Ce rapport. Aucun fichier réservé à W1, aucune branche partagée, aucun workflow, aucun Compose.
+
+### Verdict complémentaire
+
+NO-GO CONTRIBUTION tant que la CI du nouveau HEAD et les preuves Compose ciblées ne sont pas constatées. La CI #159 reste une preuve de la version précédente uniquement. Le verdict final et les liens exacts de qualification seront consignés dans la PR #24 afin de ne pas invalider le SHA testé par une modification documentaire supplémentaire.

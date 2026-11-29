@@ -1,7 +1,5 @@
 "use strict";
 
-const { randomBytes } = require("node:crypto");
-
 function originUrl(value, name) {
   let origin;
   try { origin = new URL(value); } catch { throw new Error(name + " must be an HTTP(S) origin"); }
@@ -43,14 +41,8 @@ async function probe(url, headers, expectedStatus, validPayload, timeoutMs) {
 
 /**
  * Nominal readiness is an AND of KMS/MongoDB and Supervisor identity/MongoDB.
- * The current Supervisor /health is process liveness only and accepts loopback
- * callers, not the Gateway. Instead, use its authenticated, read-only
- * /internal/v1/auth/me path with a fresh non-existent session. A precise 401
- * "Authentication required" proves that the active identity route reached
- * MongoDB; invalid service credentials, shadow mode and database failures
- * must not count as ready. No real session or secret is returned to the caller.
- *
- * A dedicated Supervisor identity readiness endpoint remains preferable.
+ * Native authenticated readiness verifies active identity collection reads.
+ * Browser cookies and credentials are never forwarded.
  */
 function createIdentityReadiness({ kmsBaseUrl, supervisorBaseUrl, supervisorKey, timeoutMs = 4000 }) {
   const kmsOrigin = originUrl(kmsBaseUrl, "KMS_BASE_URL");
@@ -62,19 +54,18 @@ function createIdentityReadiness({ kmsBaseUrl, supervisorBaseUrl, supervisorKey,
     throw new Error("Invalid readiness timeout");
   }
   const kmsUrl = new URL("/health/ready", kmsOrigin);
-  const identityUrl = new URL("/internal/v1/auth/me", supervisorOrigin);
+  const identityUrl = new URL("/internal/v1/health/ready", supervisorOrigin);
 
   return async function ready(req, res) {
     res.setHeader("Cache-Control", "no-store");
-    const nonexistentSession = "dk_session=" + randomBytes(32).toString("hex");
     const [kmsReady, supervisorReady] = await Promise.all([
       probe(kmsUrl, {}, 200, value =>
         value?.status === "ok" && value?.service === "api-kms" &&
         value?.dependency === "mongodb", timeoutMs),
       probe(identityUrl, {
         "x-service-key": supervisorKey,
-        "x-session-cookie": nonexistentSession,
-      }, 401, value => value?.detail === "Authentication required", timeoutMs),
+      }, 200, value => value?.status === "ok" && value?.service === "supervisor" &&
+        value?.mode === "active" && value?.dependency === "mongodb", timeoutMs),
     ]);
     if (!kmsReady || !supervisorReady) {
       return res.status(503).json({ status: "error", service: "api-gateway" });

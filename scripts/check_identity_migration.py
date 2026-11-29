@@ -65,6 +65,31 @@ def main():
         for label in json.loads(result.stdout)["checks"]:
             passed(phase + ": " + label)
 
+    def supervisor_liveness():
+        run(compose + ["exec", "-T", "supervisor", "node", "-e",
+                       "fetch('http://127.0.0.1:9109/health',{signal:AbortSignal.timeout(2000)}).then(r=>{if(r.status!==200)process.exitCode=1}).catch(()=>process.exitCode=1)"])
+
+    def identity_privilege(action):
+        # Only the disposable project: revoke/restore one read action, preserving
+        # all other permissions, connectivity and the independent KMS account.
+        script = AUTH + """
+const result = database.runCommand({ACTION: "supervisorIdentityOwner",
+    privileges: [{resource: {db: database.getName(), collection: "sessions"}, actions: ["find"]}]});
+if (result.ok !== 1) throw Error("Privilege change failed");
+""".replace("ACTION", action)
+        run(compose + ["exec", "-T", "mongodb", "mongosh", "--quiet", "--nodb", "--eval", script])
+
+    def eventual_probe(phase):
+        until = time.monotonic() + 45
+        while True:
+            try:
+                probe(compose, phase)
+                return
+            except RuntimeError:
+                if time.monotonic() >= until:
+                    raise
+                time.sleep(2)
+
     try:
         config = json.loads(run(compose + ["config", "--format", "json"]).stdout)
         assert all(not service.get("ports") for service in config["services"].values())
@@ -129,10 +154,32 @@ with MongoClient('mongodb://mongodb:27017', username=os.environ['MONGODB_USERNAM
 """
         run(compose + ["exec", "-T", "api-kms", "python", "-"], stdin=restricted_python)
         passed("MongoDB denies business reads to Supervisor and identity reads to KMS")
+        # No host ports or external volumes are permitted for fault injection.
+        assert all(not volume.get("external") and volume.get("name", "").startswith(project + "_")
+                   for volume in config["volumes"].values())
+        supervisor_liveness()
+        identity_privilege("revokePrivilegesFromRole")
+        try:
+            eventual_probe("identity-denied")
+            supervisor_liveness()
+            passed("sessions find denied only: KMS ready, Supervisor live, identity and Gateway readiness 503")
+        finally:
+            identity_privilege("grantPrivilegesToRole")
+        eventual_probe("readiness-recovery")
+        passed("identity grant restored: readiness 200 without restarting services")
+        run(compose + ["stop", "mongodb"])
+        eventual_probe("mongo-outage")
+        supervisor_liveness()
+        passed("general MongoDB outage: both data paths unavailable, Supervisor and Gateway live")
+        run(compose + ["start", "mongodb"])
+        healthy(compose)
+        eventual_probe("readiness-recovery")
+        passed("MongoDB recovery without restarting Supervisor or Gateway")
         run(compose + ["stop", "supervisor"])
         probe(compose, "outage")
         run(compose + ["start", "supervisor"])
         healthy(compose)
+        eventual_probe("readiness-recovery")
         run(compose + ["restart", "mongodb", "api-kms", "supervisor", "api-gateway"], timeout=180)
         healthy(compose)
         probe(compose, "recovery")
