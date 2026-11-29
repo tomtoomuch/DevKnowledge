@@ -71,4 +71,135 @@ describe("Identity account mutations on MongoDB", { skip: !uri }, () => {
     await assert.rejects(users.mutate(admin.user_id, 1, randomUUID(), {}, "delete"), error => error.status === 409);
     assert.equal((await users.get(admin.user_id)).account_status, "ACTIVE");
   });
+
+  test("a username/status/password update retains assignment identity and timestamps", async () => {
+    const member = await users.create({ username: "original", password, roles: ["EDITOR"] });
+    const before = await db.collection("user_roles").find({ user_id: member.user_id }).toArray();
+    assert.equal(before.length, 1);
+    await users.mutate(member.user_id, 1, admin.user_id, { username: "renamed" }, "patch");
+    await users.mutate(member.user_id, 2, admin.user_id, { account_status: "DISABLED" }, "patch");
+    await users.mutate(member.user_id, 3, admin.user_id, { account_status: "ACTIVE" }, "patch");
+    await users.mutate(member.user_id, 4, admin.user_id, { password: "synthetic-changed-password" }, "password");
+    assert.deepEqual(await db.collection("user_roles").find({ user_id: member.user_id }).toArray(), before);
+    assert.deepEqual((await users.get(member.user_id)).roles, ["EDITOR"]);
+  });
+
+  test("role changes are differential and rerunning reconciliation preserves retained associations", async () => {
+    const member = await users.create({ username: "membership", password, roles: ["READER"] });
+    const [original] = await db.collection("user_roles").find({ user_id: member.user_id }).toArray();
+    await users.mutate(member.user_id, 1, admin.user_id, { roles: ["READER", "EDITOR"] }, "patch");
+    let links = await db.collection("user_roles").find({ user_id: member.user_id }).toArray();
+    assert.equal(links.length, 2);
+    assert.deepEqual(links.find(item => item.role_id === original.role_id), original);
+    const editor = links.find(item => item.role_id === uid("role", "EDITOR"));
+    assert.ok(editor?.assigned_at);
+    await users.mutate(member.user_id, 2, admin.user_id, { roles: ["EDITOR"] }, "patch");
+    links = await db.collection("user_roles").find({ user_id: member.user_id }).toArray();
+    assert.equal(links.length, 1);
+    assert.deepEqual(links[0], editor);
+    await initializeIdentity(db);
+    assert.deepEqual(await db.collection("user_roles").find({ user_id: member.user_id }).toArray(), [editor]);
+  });
+
+  test("restricted historical ADMIN retains its graph permissions through admin edits and restart", async () => {
+    const legacy = await users.create({ username: "legacy", password, roles: ["ADMIN"] });
+    const legacyRole = "synthetic-restricted-admin";
+    const assignment = { _id: "synthetic-assignment", user_id: legacy.user_id,
+      role_id: legacyRole, assigned_at: new Date("2020-01-02T03:04:05Z"), note: "historical" };
+    await db.collection("roles").insertOne({ _id: legacyRole, code: "ADMIN" });
+    await db.collection("role_permissions").insertOne({
+      _id: "synthetic-legacy-grant", role_id: legacyRole,
+      permission_id: uid("permission", "knowledge.read"),
+    });
+    await db.collection("user_roles").deleteMany({ user_id: legacy.user_id });
+    await db.collection("user_roles").insertOne(assignment);
+    await db.collection("users").updateOne({ _id: legacy.user_id }, { $unset: { role_codes: "" } });
+    const beforeSession = await sessions.login({ username: "legacy", password });
+    assert.deepEqual(beforeSession.principal.permissions, ["knowledge.read"]);
+    await initializeIdentity(db);
+    await users.mutate(legacy.user_id, 1, admin.user_id, { username: "legacy-updated" }, "patch");
+    const updated = await db.collection("users").findOne({ _id: legacy.user_id });
+    assert.equal(Object.hasOwn(updated, "role_codes"), false);
+    assert.deepEqual(await db.collection("user_roles").find({ user_id: legacy.user_id }).toArray(), [assignment]);
+    const afterSession = await sessions.login({ username: "legacy-updated", password });
+    assert.deepEqual(afterSession.principal.permissions, ["knowledge.read"]);
+    await assert.rejects(users.mutate(legacy.user_id, 2, admin.user_id, {
+      roles: ["ADMIN", "EDITOR"],
+    }, "patch"), error => error.status === 409);
+    // A restricted ADMIN is not the last *effective* administrator.
+    await users.mutate(legacy.user_id, 2, admin.user_id, { roles: ["READER"] }, "patch");
+    assert.deepEqual((await users.get(legacy.user_id)).roles, ["READER"]);
+    await assert.rejects(users.mutate(admin.user_id, 1, randomUUID(), {
+      roles: ["READER"],
+    }, "patch"), error => error.status === 409);
+  });
+
+  test("failed session cleanup persists a fail-closed marker and is replayed after restart", async () => {
+    const member = await users.create({ username: "resumable", password, roles: ["READER"] });
+    const issued = await sessions.login({ username: "resumable", password });
+    let failOnce = true;
+    const flaky = { collection(name) {
+      const col = db.collection(name);
+      return name === "sessions" ? {
+        deleteMany: async (...args) => {
+          if (failOnce) { failOnce = false; throw new Error("synthetic session outage"); }
+          return col.deleteMany(...args);
+        },
+      } : col;
+    } };
+    await assert.rejects(createUserManagement(flaky).mutate(member.user_id, 1, admin.user_id, {
+      username: "resumable-new",
+    }, "patch"), /synthetic session outage/);
+    const intermediate = await db.collection("users").findOne({ _id: member.user_id });
+    assert.equal(intermediate.revision, 2);
+    assert.deepEqual(intermediate.identity_pending, { revision: 2, sync_roles: false });
+    assert.equal(await sessions.lookupSession("dk_session=" + issued.token), null);
+    assert.equal(await sessions.login({ username: "resumable-new", password }), null);
+    await initializeIdentity(db);
+    const recovered = await db.collection("users").findOne({ _id: member.user_id });
+    assert.equal(recovered.identity_pending, undefined);
+    assert.equal(await db.collection("sessions").countDocuments({ user_id: member.user_id }), 0);
+    assert.ok(await sessions.login({ username: "resumable-new", password }));
+    await initializeIdentity(db); // idempotent replay
+    assert.deepEqual((await users.get(member.user_id)).roles, ["READER"]);
+  });
+
+  test("interrupted role projection is replayed without duplicates or privilege restoration", async () => {
+    const member = await users.create({ username: "role-retry", password, roles: ["EDITOR"] });
+    let failOnce = true;
+    const flaky = { collection(name) {
+      const col = db.collection(name);
+      return name === "user_roles" ? {
+        find: (...args) => col.find(...args),
+        deleteOne: (...args) => col.deleteOne(...args),
+        updateOne: async (...args) => {
+          if (failOnce) { failOnce = false; throw new Error("synthetic projection outage"); }
+          return col.updateOne(...args);
+        },
+      } : col;
+    } };
+    await assert.rejects(createUserManagement(flaky).mutate(member.user_id, 1, admin.user_id, {
+      roles: ["READER"],
+    }, "patch"), /synthetic projection outage/);
+    assert.deepEqual((await db.collection("users").findOne({ _id: member.user_id })).identity_pending,
+      { revision: 2, sync_roles: true });
+    assert.equal(await sessions.login({ username: "role-retry", password }), null);
+    await initializeIdentity(db);
+    assert.deepEqual((await users.get(member.user_id)).roles, ["READER"]);
+    assert.deepEqual((await db.collection("user_roles").find({ user_id: member.user_id }).toArray())
+      .map(row => row.role_id), [uid("role", "READER")]);
+    await initializeIdentity(db);
+    assert.equal(await db.collection("user_roles").countDocuments({ user_id: member.user_id }), 1);
+  });
+
+  test("bootstrap retries an orphaned one-time marker without creating duplicate admins", async () => {
+    await db.collection("users").deleteMany({});
+    await db.collection("user_roles").deleteMany({});
+    // beforeEach left the old bootstrap marker, modeling a crash before insert.
+    const rescued = await bootstrapAdmin(db, "recovered-admin", password);
+    assert.equal(rescued.username, "recovered-admin");
+    assert.equal(await db.collection("users").countDocuments({}), 1);
+    await assert.rejects(bootstrapAdmin(db, "again", password), error => error.status === 409);
+  });
+
 });
