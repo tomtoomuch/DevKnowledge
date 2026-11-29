@@ -65,3 +65,8 @@ Dépendance W2 : les comptes en `identity_pending` refusent l'introspection (com
 **Récupération opérationnelle après crash** : arrêter tous les writers d'identité ; sauvegarder l'état ; vérifier le propriétaire du mutex et les marqueurs `identity_pending` ; ne retirer que les champs du mutex documentés par `docs/operations/identity-migration.md` et redémarrer le Superviseur. Les marqueurs sont réconciliés sous un nouveau verrou. En cas d'échec, rester en mode fail-closed, sans supprimer les comptes ou les associations à l'aveugle.
 
 **Verdict provisoire : NO-GO CONTRIBUTION tant que le dernier SHA W1 n'a pas une preuve CI suffisante.** Ne constitue aucune autorisation de fusion ni clôture DOC-41.
+
+
+## Note de consolidation Producer — 29 novembre 2026
+
+Le texte précédent reste le rapport historique, y compris les verdicts provisoires. Le rapport définitif [W1 — PR #25](https://github.com/tomtoomuch/DevKnowledge/pull/25#issuecomment-7257938892) prononce GO CONTRIBUTION sur CI #163. Les réserves complémentaires relatives au marqueur de seed, au mutex et au dernier ADMIN sont traitées dans le rapport définitif. La convergence intégrée est qualifiée par CI #168/#169 ; voir [rapport Producer](doc-41-producer-convergence.md). Aucun GO activation réelle ne découle de ces preuves.

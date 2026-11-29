@@ -173,3 +173,8 @@ NO-GO CONTRIBUTION tant que la CI du nouveau HEAD et les preuves Compose ciblée
 ### Coordination D036/D037
 
 Producer confirme : identity_seed_pending incomplet et coexistence identity_pending/mutex abandonné provoquent un refus de démarrage, sans mode dégradé. La sonde W2 constate l'absence de service et ne répare rien. La préservation des comptes et sessions non concernés et les refus D036/D037 seront vérifiés lors de la convergence W1/W2, pas présentés comme preuves de cette branche. Aucun fichier W1 modifié ; la PR #25 (six chemins à la revue) ne recoupe pas les chemins W2. Aucun merge.
+
+
+## Note de consolidation Producer — 29 novembre 2026
+
+Le texte précédent reste le rapport historique, y compris les verdicts provisoires. Le rapport définitif [W2 — PR #24](https://github.com/tomtoomuch/DevKnowledge/pull/24#issuecomment-7258301552) prononce GO CONTRIBUTION sur CI #165. La sonde synthétique décrite dans les premières sections est remplacée par la readiness native du Superviseur ; se référer au [contrat actuel](../architecture/gateway-kms.md). La convergence intégrée est qualifiée par CI #168/#169 ; voir [rapport Producer](doc-41-producer-convergence.md). Aucun GO activation réelle ne découle de ces preuves.
