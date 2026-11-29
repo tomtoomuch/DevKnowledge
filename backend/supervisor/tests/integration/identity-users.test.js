@@ -192,6 +192,35 @@ describe("Identity account mutations on MongoDB", { skip: !uri }, () => {
     assert.equal(await db.collection("user_roles").countDocuments({ user_id: member.user_id }), 1);
   });
 
+  test("interrupted account creation is reconciled without a duplicate account", async () => {
+    let failOnce = true;
+    const flaky = { collection(name) {
+      const col = db.collection(name);
+      return name === "user_roles" ? {
+        find: (...args) => col.find(...args),
+        deleteOne: (...args) => col.deleteOne(...args),
+        updateOne: async (...args) => {
+          if (failOnce) { failOnce = false; throw new Error("synthetic create projection outage"); }
+          return col.updateOne(...args);
+        },
+      } : col;
+    } };
+    await assert.rejects(createUserManagement(flaky).create({
+      username: "create-retry", password, roles: ["READER"],
+    }), /synthetic create projection outage/);
+    const intermediate = await db.collection("users").findOne({ username_key: "create-retry" });
+    assert.ok(intermediate);
+    assert.deepEqual(intermediate.identity_pending, { revision: 1, sync_roles: true });
+    assert.equal(await sessions.login({ username: "create-retry", password }), null);
+    await initializeIdentity(db);
+    const account = await db.collection("users").findOne({ username_key: "create-retry" });
+    assert.equal(account._id, intermediate._id);
+    assert.equal(account.identity_pending, undefined);
+    assert.equal(await db.collection("users").countDocuments({ username_key: "create-retry" }), 1);
+    assert.equal(await db.collection("user_roles").countDocuments({ user_id: account._id }), 1);
+    assert.ok(await sessions.login({ username: "create-retry", password }));
+  });
+
   test("bootstrap retries an orphaned one-time marker without creating duplicate admins", async () => {
     await db.collection("users").deleteMany({});
     await db.collection("user_roles").deleteMany({});
