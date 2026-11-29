@@ -34,9 +34,11 @@ function hasKeys(value, keys) {
 }
 
 /**
- * Private Gateway-to-Supervisor protocol for a future write-enabled identity
- * mode. Not mounted in normal Compose or "shadow" mode. Never call from a
- * browser directly. A separate network peer guard is required when mounted.
+ * Private Gateway-to-Supervisor login/logout protocol for active identity
+ * mode. Nominal Compose selects active; disabled and shadow do not expose
+ * browser identity mutations. Never call this route directly from a browser.
+ * The runtime supplies the private-network peer guard in addition to the
+ * Gateway service credential.
  */
 function createSessionHandler({gatewayKey, sessionStore}) {
   signingKey(gatewayKey);
