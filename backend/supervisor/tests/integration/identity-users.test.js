@@ -249,4 +249,93 @@ describe("Identity account mutations on MongoDB", { skip: !uri }, () => {
     await assert.rejects(bootstrapAdmin(db, "again", password), error => error.status === 409);
   });
 
+
+  test("interrupted new role seeding is detected without restoring revoked grants", async () => {
+    const isolated = client.db("supervisor_seed_test_" + randomUUID().replaceAll("-", ""));
+    try {
+      let count = 0;
+      const interrupted = { collection(name) {
+        const col = isolated.collection(name);
+        if (name !== "role_permissions") return col;
+        return new Proxy(col, { get(target, prop) {
+          if (prop === "updateOne") return async (...args) => {
+            if (++count === 2) throw new Error("synthetic seed interruption");
+            return target.updateOne(...args);
+          };
+          const value = target[prop];
+          return typeof value === "function" ? value.bind(target) : value;
+        } });
+      } };
+      await assert.rejects(initializeIdentity(interrupted), /synthetic seed interruption/);
+      const roleId = uid("role", "ADMIN");
+      assert.equal((await isolated.collection("roles").findOne({ _id: roleId })).identity_seed_pending, true);
+      const partial = await isolated.collection("role_permissions").find({ role_id: roleId }).toArray();
+      assert.equal(partial.length, 1);
+      await assert.rejects(initializeIdentity(isolated), /Incomplete built-in role initialization/);
+      assert.deepEqual(await isolated.collection("role_permissions").find({ role_id: roleId }).toArray(), partial);
+      // Operator explicitly accepts the restricted graph after reviewing it.
+      await isolated.collection("roles").updateOne({ _id: roleId }, { $unset: { identity_seed_pending: "" } });
+      await initializeIdentity(isolated);
+      assert.deepEqual(await isolated.collection("role_permissions").find({ role_id: roleId }).toArray(), partial);
+    } finally { await isolated.dropDatabase(); }
+  });
+
+  test("startup fails closed with pending identity and persistent mutex until operator recovery", async () => {
+    const { startIdentityAuthority } = require("../../src/identity-runtime");
+    const member = await users.create({ username: "pending-restart", password, roles: ["READER"] });
+    const old = await sessions.login({ username: "pending-restart", password });
+    const other = await sessions.login({ username: "admin", password });
+    await db.collection("users").updateOne({ _id: member.user_id }, { $set: {
+      revision: 2, identity_pending: { revision: 2, sync_roles: false },
+    } });
+    await db.collection("identity_admin_mutex").updateOne({ _id: "admin" }, { $set: {
+      owner: "synthetic-crashed-writer", acquired_at: new Date("2020-01-01"),
+    } });
+    let closed = 0;
+    class TestClient {
+      async connect() {}
+      db() { return db; }
+      async close() { closed++; }
+    }
+    const options = { mode: "active", MongoClient: TestClient, peerGuard: async () => true,
+      config: { MONGODB_USERNAME: "synthetic", MONGODB_PASSWORD: "synthetic",
+        MONGODB_DATABASE: db.databaseName, MONGODB_AUTH_SOURCE: "admin",
+        SUPERVISOR_GATEWAY_KEY: "a".repeat(64), SUPERVISOR_KMS_TOKEN_KEY: "b".repeat(64) } };
+    await assert.rejects(startIdentityAuthority(options), /Supervisor identity database unavailable/);
+    assert.equal(closed, 1);
+    assert.equal((await db.collection("identity_admin_mutex").findOne({ _id: "admin" })).owner,
+      "synthetic-crashed-writer");
+    assert.equal(await sessions.lookupSession("dk_session=" + old.token), null);
+    assert.ok(await sessions.lookupSession("dk_session=" + other.token));
+    await assert.rejects(users.mutate(admin.user_id, 1, randomUUID(), { username: "blocked-admin" }, "patch"),
+      error => error.status === 409);
+    // Simulated operator action in this isolated DB, after all writers stopped.
+    await db.collection("identity_admin_mutex").updateOne({ _id: "admin", owner: "synthetic-crashed-writer" },
+      { $unset: { owner: "", acquired_at: "", expires_at: "" } });
+    const recovered = await startIdentityAuthority(options);
+    try {
+      assert.equal(typeof recovered.identityHandler, "function");
+      assert.equal((await db.collection("users").findOne({ _id: member.user_id })).identity_pending, undefined);
+      assert.equal(await sessions.lookupSession("dk_session=" + old.token), null);
+      assert.ok(await sessions.lookupSession("dk_session=" + other.token));
+      assert.ok(await sessions.login({ username: "pending-restart", password }));
+    } finally { await recovered.close(); }
+  });
+
+  test("last login-capable ADMIN is protected against missing or malformed backup credentials", async () => {
+    const backup = await users.create({ username: "backup-admin", password, roles: ["ADMIN"] });
+    const actor = randomUUID();
+    await db.collection("users").updateOne({ _id: backup.user_id }, { $unset: { password_hash: "" } });
+    assert.equal(await sessions.login({ username: "backup-admin", password }), null);
+    await assert.rejects(users.mutate(admin.user_id, 1, actor, { roles: ["READER"] }, "patch"),
+      error => error.status === 409);
+    await db.collection("users").updateOne({ _id: backup.user_id }, { $set: { password_hash: "invalid" } });
+    assert.equal(await sessions.login({ username: "backup-admin", password }), null);
+    await assert.rejects(users.mutate(admin.user_id, 1, actor, { account_status: "DISABLED" }, "patch"),
+      error => error.status === 409);
+    await users.mutate(backup.user_id, 1, actor, { password }, "password");
+    assert.ok((await sessions.login({ username: "backup-admin", password })).principal.permissions.includes("users.manage"));
+    assert.deepEqual((await users.mutate(admin.user_id, 1, actor, { roles: ["READER"] }, "patch")).roles, ["READER"]);
+  });
+
 });
