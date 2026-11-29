@@ -111,7 +111,7 @@ def main():
         obj = inspect(service)
         pid = obj["State"]["Pid"]
         # Revalidate identity and namespace inode before each command.
-        inode = os.stat(f"/proc/{pid}/ns/net").st_ino
+        inode = int(output(["sudo", "-n", "stat", "-Lc", "%i", f"/proc/{pid}/ns/net"]))
         verify(inode != os.stat("/proc/self/ns/net").st_ino, "host namespace")
         identity = (obj["Id"], pid, inode)
         if expected is not None:
@@ -237,6 +237,7 @@ def main():
         verify(config["services"]["api-gateway"]["healthcheck"]["interval"] == "15s",
                "non-nominal health interval")
         if not args.offline:
+            run(compose + ["pull", "mongodb"], timeout=300)
             run(compose + ["build"], timeout=900)
         for service in config["services"].values():
             run(["docker", "image", "inspect", service["image"]])

@@ -1,0 +1,90 @@
+name: DOC-41 readiness latency qualification
+
+on:
+  pull_request:
+    branches: [codex/doc-41-identity-migration]
+    paths:
+      - '.github/workflows/readiness-latency.yml'
+      - 'scripts/check_readiness_latency.py'
+      - 'tests/*latency*'
+      - 'backend/**/tests/*latency*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: readiness-latency-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  deterministic-http:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '26'
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.14'
+      - run: mkdir -p test-results
+      - name: N1 Supervisor DNS and Mongo coalescing
+        run: |
+          set -o pipefail
+          node --test backend/supervisor/tests/identity-readiness-latency.test.js backend/supervisor/tests/peer-guard-latency.test.js | tee test-results/latency-supervisor.log
+      - name: N1 KMS DNS deadlines
+        run: |
+          set -o pipefail
+          cd backend/knowledge-service
+          python -m pip install --require-hashes -r requirements-test.txt
+          python -m pytest -s -o addopts= tests/test_network_guard_latency.py | tee ../../test-results/latency-kms.log
+      - name: N2 HTTP deadline characterization
+        run: |
+          set -o pipefail
+          cd backend/api-gateway
+          npm ci
+          npx --no-install jest --runInBand tests/readiness-latency.test.js | tee ../../test-results/latency-gateway.log
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: latency-deterministic-http
+          path: test-results
+          retention-days: 14
+  docker-latency:
+    needs: deterministic-http
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.14'
+      - name: Prepare runner tools (connected)
+        run: |
+          mkdir -p test-results
+          command -v nsenter
+          command -v tc
+          command -v ip
+          sudo -n true
+          uname -r
+          docker version
+          docker compose version
+          python -m py_compile scripts/check_readiness_latency.py
+      - name: N3 nominal (including namespace preflight)
+        id: nominal
+        run: |
+          set -o pipefail
+          python scripts/check_readiness_latency.py | tee test-results/latency-nominal.log
+      - name: N3 offline prepared-image replay
+        if: always() && steps.nominal.outcome != 'skipped'
+        run: |
+          set -o pipefail
+          python scripts/check_readiness_latency.py --offline | tee test-results/latency-offline.log
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: latency-docker-validation
+          path: test-results
+          retention-days: 14
