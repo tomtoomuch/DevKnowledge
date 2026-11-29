@@ -90,6 +90,143 @@ if (result.ok !== 1) throw Error("Privilege change failed");
                     raise
                 time.sleep(2)
 
+
+    def mongo_test(script):
+        return run(compose + ["exec", "-T", "mongodb", "mongosh", "--quiet", "--nodb", "--eval",
+                              AUTH + script]).stdout.strip()
+
+    def gateway_phase(phase):
+        # A separate script avoids changing the previously qualified W2 assertions.
+        script = (ROOT / "tests/identity_convergence.js").read_text(encoding="utf-8")
+        result = run(compose + ["exec", "-T", "-e", "IDENTITY_TEST_PHASE=" + phase,
+                                "api-gateway", "node", "-"], stdin=script)
+        for label in json.loads(result.stdout)["checks"]:
+            passed(label)
+
+    def rejected_start():
+        # Test overlay disables restart loops. Assert real process failure, not merely a failed healthcheck.
+        run(compose + ["start", "supervisor"], check=False)
+        container = run(compose + ["ps", "-a", "-q", "supervisor"]).stdout.strip()
+        assert container and "\n" not in container
+        until = time.monotonic() + 30
+        while time.monotonic() < until:
+            state = json.loads(run(["docker", "inspect", container]).stdout)[0]["State"]
+            if state["Status"] == "exited" and state["ExitCode"] == 1:
+                break
+            time.sleep(1)
+        else:
+            raise RuntimeError("Supervisor did not refuse startup with exit code 1")
+        logs = run(compose + ["logs", "--no-color", "supervisor"]).stdout
+        assert "Supervisor startup failed" in logs
+        gateway_phase("unavailable")
+
+    def cold_start_rejected():
+        # Keep the existing stopped container; exercise actual Compose dependency gating.
+        run(compose + ["stop", "api-gateway", "api-kms", "supervisor"])
+        result = run(compose + ["up", "-d", "--no-build", "--pull", "never", "api-gateway"],
+                     check=False, timeout=120)
+        assert result.returncode != 0, "Compose unexpectedly started Gateway with failed Supervisor"
+        running = run(compose + ["ps", "--status", "running", "--services"]).stdout.split()
+        assert "api-gateway" not in running and "supervisor" not in running
+        run(compose + ["stop", "api-gateway", "api-kms", "supervisor"])
+        passed("Compose cold start is blocked by failed Supervisor dependency")
+
+    def recovered_start():
+        run(compose + ["up", "-d", "--no-build", "--pull", "never"], timeout=180)
+        healthy(compose)
+        eventual_probe("readiness-recovery")
+
+    def convergence_faults(config):
+        # Recheck isolation before any direct database fault injection.
+        assert project.startswith("devknowledge-identity-test-")
+        assert all(not service.get("ports") for service in config["services"].values())
+        assert all(network.get("internal") for network in config["networks"].values())
+        assert all(not v.get("external") and v.get("name", "").startswith(project + "_")
+                   for v in config["volumes"].values())
+        assert all(s.get("restart") == "no" for s in config["services"].values())
+        gateway_phase("nominal")
+        # D036: emulate an interrupted provision of the canonical EDITOR role.
+        # Save only a synthetic grant document in memory; no production grants are touched.
+        run(compose + ["stop", "supervisor"])
+        grant = json.loads(mongo_test("""
+const role = database.roles.findOne({code:"EDITOR"});
+const permission = database.permissions.findOne({code:"knowledge.update"});
+if (!role || !permission || Object.hasOwn(role,"identity_seed_pending")) throw Error("Invalid D036 fixture");
+const link = database.role_permissions.findOne({role_id:role._id,permission_id:permission._id});
+if (!link) throw Error("Missing synthetic grant");
+if (database.role_permissions.deleteOne({_id:link._id}).deletedCount !== 1) throw Error("Grant injection failed");
+if (database.roles.updateOne({_id:role._id},{$set:{identity_seed_pending:true}}).matchedCount !== 1) throw Error("Marker injection failed");
+print(EJSON.stringify(link,{relaxed:false}));
+"""))
+        rejected_start()
+        mongo_test("""
+const link = EJSON.deserialize(GRANT);
+if (database.role_permissions.findOne({_id:link._id})) throw Error("Revoked grant recreated");
+if (!database.roles.findOne({_id:link.role_id,identity_seed_pending:true})) throw Error("Marker lost");
+""".replace("GRANT", json.dumps(grant)))
+        passed("INT-02 D036 real process refused startup; Gateway 503; revoked grant not recreated")
+        cold_start_rejected()
+        # Explicit recovery decision: restore precisely the known synthetic grant after certified backup.
+        backup(compose, directory / "d036-before-recovery", env=env)
+        mongo_test("""
+const link = EJSON.deserialize(GRANT);
+if (!database.roles.findOne({_id:link.role_id,identity_seed_pending:true})) throw Error("Marker absent");
+if (database.role_permissions.findOne({_id:link._id})) throw Error("Unexpected grant");
+database.role_permissions.insertOne(link);
+if (database.roles.updateOne({_id:link.role_id,identity_seed_pending:true},{$unset:{identity_seed_pending:""}}).matchedCount !== 1) throw Error("Recovery marker changed");
+""".replace("GRANT", json.dumps(grant)))
+        recovered_start()
+        gateway_phase("nominal")
+        passed("INT-04 D036 explicit synthetic operator recovery after backup returns readiness 200")
+
+        # D037: legacy session remains the independent unaffected control.
+        # Seed a second synthetic legacy identity with a known test-only cookie and valid hash.
+        mongo_test("""
+const crypto = require("crypto");
+const user = "27ff2e80-bdab-49c7-8cb1-85a94325f690";
+const admin = database.users.findOne({username_key:"admin"});
+const role = database.roles.findOne({code:"READER"});
+if (!admin || !role || !admin.password_hash) throw Error("Invalid D037 fixture");
+database.users.insertOne({_id:user,username:"convergence-pending",username_key:"convergence-pending",account_status:"ACTIVE",password_hash:admin.password_hash,revision:1,deleted_at:null});
+database.user_roles.insertOne({_id:user+":"+role._id,user_id:user,role_id:role._id,assigned_at:new Date("2020-01-01T00:00:00Z")});
+database.sessions.insertOne({_id:crypto.createHash("sha256").update("d".repeat(64)).digest("hex"),user_id:user,identity_revision:1,created_at:new Date(),expires_at:new Date(Date.now()+28800000)});
+""")
+        gateway_phase("before-pending")
+        # Synthetic durable mutation while the service is live, with no concurrent admin writes.
+        mongo_test("""
+const user = "27ff2e80-bdab-49c7-8cb1-85a94325f690";
+if (database.users.updateOne({_id:user,revision:1},{$set:{revision:2,identity_pending:{revision:2,sync_roles:false}}}).matchedCount !== 1) throw Error("Mutation injection failed");
+const lock = database.identity_admin_mutex.updateOne({_id:"admin",owner:{$exists:false}},{$set:{owner:"convergence-abandoned",acquired_at:new Date("2020-01-01T00:00:00Z")}}, {upsert:true});
+if (lock.matchedCount + lock.upsertedCount !== 1) throw Error("Mutex injection failed");
+""")
+        gateway_phase("pending-live")
+        run(compose + ["stop", "supervisor"])
+        rejected_start()
+        mongo_test("""
+const user = "27ff2e80-bdab-49c7-8cb1-85a94325f690";
+if (!database.users.findOne({_id:user,revision:2,"identity_pending.revision":2})) throw Error("Pending marker lost");
+if (!database.identity_admin_mutex.findOne({_id:"admin",owner:"convergence-abandoned"})) throw Error("Mutex stolen");
+if (database.sessions.countDocuments({user_id:user}) !== 1) throw Error("Unexpected session mutation");
+""")
+        passed("INT-03 D037 real process refused startup; mutex and pending state preserved")
+        cold_start_rejected()
+        backup(compose, directory / "d037-before-recovery", env=env)
+        mongo_test("""
+const result = database.identity_admin_mutex.updateOne({_id:"admin",owner:"convergence-abandoned"},{$unset:{owner:"",acquired_at:"",expires_at:""}});
+if (result.matchedCount !== 1) throw Error("Operator lease mismatch");
+""")
+        recovered_start()
+        mongo_test("""
+const user = "27ff2e80-bdab-49c7-8cb1-85a94325f690";
+if (!database.users.findOne({_id:user,revision:2,identity_pending:{$exists:false}})) throw Error("Pending not reconciled");
+if (database.sessions.countDocuments({user_id:user}) !== 0) throw Error("Old session not purged");
+const assignment = database.user_roles.findOne({user_id:user});
+if (!assignment || assignment.assigned_at.toISOString() !== "2020-01-01T00:00:00.000Z") throw Error("History changed");
+if (database.identity_admin_mutex.findOne({_id:"admin",owner:{$exists:true}})) throw Error("Mutex still held");
+""")
+        gateway_phase("pending-recovered")
+        passed("INT-04/06/08 D037 operator recovery after backup; unrelated session and RBAC history preserved")
+
     try:
         config = json.loads(run(compose + ["config", "--format", "json"]).stdout)
         assert all(not service.get("ports") for service in config["services"].values())
@@ -157,6 +294,7 @@ with MongoClient('mongodb://mongodb:27017', username=os.environ['MONGODB_USERNAM
         # No host ports or external volumes are permitted for fault injection.
         assert all(not volume.get("external") and volume.get("name", "").startswith(project + "_")
                    for volume in config["volumes"].values())
+        convergence_faults(config)
         supervisor_liveness()
         identity_privilege("revokePrivilegesFromRole")
         try:
