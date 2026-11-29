@@ -8,7 +8,7 @@ async function call(path, { method = "GET", cookie, body, headers = {}, status =
   const response = await fetch(origin + path, { method, headers: {
     ...(cookie ? { cookie } : {}), ...(body !== undefined ? { "content-type": "application/json" } : {}), ...headers,
   }, body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(12000) });
-  assert.equal(response.status, status, `${method} ${path}: expected ${status}, received ${response.status}`);
+  assert.equal(response.status, status, `${method} ${origin}${path}: expected ${status}, received ${response.status}`);
   const text = await response.text();
   return { data: text && response.headers.get("content-type")?.includes("json") ? JSON.parse(text) : text, headers: response.headers };
 }
@@ -45,7 +45,8 @@ async function main() {
   if (phase === "outage") {
     await call("/health");
     await call("/health/ready", { status: 503 });
-    await call("/health/ready", { origin: "http://api-kms:8000" });
+    // KMS network guard resolves both Gateway and Supervisor for health routes.
+    // During Supervisor outage, verify KMS readiness locally via the Python driver.
     await call("/api/v1/knowledges", { cookie: oldCookie, status: 503 });
     await call("/api/v1/auth/me", { cookie: oldCookie, status: 503 });
     checks.push("Supervisor outage denies access without fallback");

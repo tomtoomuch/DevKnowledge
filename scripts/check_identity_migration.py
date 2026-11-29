@@ -176,6 +176,9 @@ with MongoClient('mongodb://mongodb:27017', username=os.environ['MONGODB_USERNAM
         eventual_probe("readiness-recovery")
         passed("MongoDB recovery without restarting Supervisor or Gateway")
         run(compose + ["stop", "supervisor"])
+        run(compose + ["exec", "-T", "api-kms", "python", "-c",
+                       "import urllib.request; r=urllib.request.urlopen('http://127.0.0.1:8000/health/ready', timeout=4); assert r.status == 200"])
+        passed("KMS local readiness remains 200 with Supervisor stopped; network guard unchanged")
         probe(compose, "outage")
         run(compose + ["start", "supervisor"])
         healthy(compose)

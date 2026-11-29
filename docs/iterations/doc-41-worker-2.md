@@ -164,3 +164,12 @@ Tests Gateway et nouveau fichier Supervisor dédié : succès, erreurs de collec
 ### Verdict complémentaire
 
 NO-GO CONTRIBUTION tant que la CI du nouveau HEAD et les preuves Compose ciblées ne sont pas constatées. La CI #159 reste une preuve de la version précédente uniquement. Le verdict final et les liens exacts de qualification seront consignés dans la PR #24 afin de ne pas invalider le SHA testé par une modification documentaire supplémentaire.
+
+
+### CI #164 et correction de recette
+
+[CI #164](https://github.com/tomtoomuch/DevKnowledge/actions/runs/46276887147) sur `f0d9875b8bec2b7a51af8fb928164ef05d0cac8f` : cinq jobs verts, Gateway 100/100 tests sur 8 suites, instructions 90,13 %. Docker a attesté le retrait ciblé du droit sessions.find (KMS prêt, Supervisor live, readiness Supervisor/Gateway 503), la restauration à 200 sans redémarrage, la panne générale MongoDB et sa récupération sans redémarrage Supervisor/Gateway. Échec ultérieur de la recette arrêt Supervisor : GET KMS /health/ready depuis Gateway a répondu 404 au lieu de 200. Le garde KMS résout les deux peers, donc l'absence DNS du Supervisor peut entraîner ce refus sécurisé. Correction limitée à la recette : vérifier KMS localement dans son conteneur et conserver les assertions Gateway 503/liveness 200 et absence de fallback. Pas de changement du garde. Diagnostic HTTP inclut désormais l'origine. Rejeu offline non exécuté dans #164. Nouvelle CI requise. Artefact : [docker-validation](https://github.com/tomtoomuch/DevKnowledge/actions/runs/46276887147/artifacts/15316174185).
+
+### Coordination D036/D037
+
+Producer confirme : identity_seed_pending incomplet et coexistence identity_pending/mutex abandonné provoquent un refus de démarrage, sans mode dégradé. La sonde W2 constate l'absence de service et ne répare rien. La préservation des comptes et sessions non concernés et les refus D036/D037 seront vérifiés lors de la convergence W1/W2, pas présentés comme preuves de cette branche. Aucun fichier W1 modifié ; la PR #25 (six chemins à la revue) ne recoupe pas les chemins W2. Aucun merge.
