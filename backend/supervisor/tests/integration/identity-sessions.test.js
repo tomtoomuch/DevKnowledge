@@ -81,6 +81,21 @@ describe("Supervisor sessions with disposable MongoDB", { skip: !uri }, () => {
     assert.equal(Object.hasOwn(await db.collection("users").findOne({ _id: id }), "revision"), false);
   });
 
+  test("denies incomplete historical role graphs instead of granting a partial principal", async () => {
+    await db.collection("users").updateOne({ _id: id }, { $unset: { role_codes: "" } });
+    await db.collection("roles").insertOne({ _id: "synthetic-reader", code: "READER" });
+    await db.collection("user_roles").insertMany([
+      { user_id: id, role_id: "synthetic-reader" },
+      { user_id: id, role_id: "missing-historical-role" },
+    ]);
+    await db.collection("role_permissions").insertOne({
+      role_id: "synthetic-reader", permission_id: "synthetic-read",
+    });
+    await db.collection("permissions").insertOne({ _id: "synthetic-read", code: "knowledge.read" });
+    assert.equal(await login(), null);
+    assert.equal(await db.collection("sessions").countDocuments({}), 0);
+  });
+
   test("reads historical KMS sessions and rejects expired, revised or disabled identities", async () => {
     const token = "a".repeat(64);
     const cookie = "dk_session=" + token;

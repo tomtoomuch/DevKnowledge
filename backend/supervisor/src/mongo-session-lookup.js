@@ -44,7 +44,8 @@ function createMongoSessionLookup(db, now = () => new Date()) {
     const user = await db.collection("users").findOne({
       _id: session.user_id, account_status: "ACTIVE",
     });
-    if (!user || user.account_status !== "ACTIVE" || user.deleted_at || typeof user._id !== "string" ||
+    if (!user || user.account_status !== "ACTIVE" || user.deleted_at ||
+        user.identity_pending || typeof user._id !== "string" ||
         typeof user.username !== "string" ||
         (session.identity_revision ?? 1) !== (user.revision ?? 1)) return null;
 
@@ -59,6 +60,9 @@ function createMongoSessionLookup(db, now = () => new Date()) {
     const roleIds = assignments.map(item => item.role_id);
     const roles = await db.collection("roles")
       .find({ _id: { $in: roleIds } }).limit(100).toArray();
+    // An unresolved historical role is not a harmless omission: do not infer
+    // partial authorization from an inconsistent RBAC graph.
+    if (roles.length !== new Set(roleIds).size) return null;
     // Resolve privileges from the stored RBAC graph, rather than inferring
     // grants for legacy/custom role records that might have been restricted.
     const grants = await db.collection("role_permissions")

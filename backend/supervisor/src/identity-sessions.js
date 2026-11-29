@@ -19,10 +19,14 @@ function usernameKey(username) {
   return USERNAME.test(key) ? key : null;
 }
 
+function hasValidPasswordHash(encoded) {
+  return typeof encoded === "string" && PASSWORD_HASH.test(encoded);
+}
+
 async function verifyLegacyPassword(password, encoded) {
   // Python len(str) counts Unicode code points, not JavaScript UTF-16 units.
   if (typeof password !== "string" || [...password].length > 256) return false;
-  const match = typeof encoded === "string" ? PASSWORD_HASH.exec(encoded) : null;
+  const match = hasValidPasswordHash(encoded) ? PASSWORD_HASH.exec(encoded) : null;
   const salt = match ? Buffer.from(match[1], "hex") : DUMMY_SALT;
   const digest = match ? Buffer.from(match[2], "hex") : DUMMY_HASH;
   // Match the existing FastAPI/Python scrypt parameters and dklen=64 bytes.
@@ -51,6 +55,7 @@ function createIdentitySessionStore(db, {
     const user = key ? await users.findOne({ username_key: key }) : null;
     const match = await verifyLegacyPassword(password, user?.password_hash);
     if (!match || !user || user.account_status !== "ACTIVE" || user.deleted_at ||
+        user.identity_pending ||
         !Number.isSafeInteger(user.revision ?? 1) || (user.revision ?? 1) < 1) {
       return null;
     }
@@ -65,7 +70,7 @@ function createIdentitySessionStore(db, {
       : { revision: { $exists: false } };
     const result = await users.updateOne({
       _id: user._id, account_status: "ACTIVE",
-      ...revisionGuard, deleted_at: null,
+      ...revisionGuard, deleted_at: null, identity_pending: { $exists: false },
     }, { $set: { last_login_at: issuedAt } });
     if (result.matchedCount !== 1) return null;
 
@@ -103,4 +108,4 @@ function createIdentitySessionStore(db, {
   return { login, logout, lookupSession };
 }
 
-module.exports = { createIdentitySessionStore, verifyLegacyPassword, usernameKey };
+module.exports = { createIdentitySessionStore, verifyLegacyPassword, usernameKey, hasValidPasswordHash };
