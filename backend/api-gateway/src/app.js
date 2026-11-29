@@ -5,6 +5,7 @@ const { checkFrontend } = require("./frontend-health");
 const { createFrontendProxy } = require("./frontend-proxy");
 const { createSupervisorClient } = require("./supervisor-client");
 const { createIdentityProxy } = require("./identity-proxy");
+const { createIdentityReadiness } = require("./readiness");
 
 function createApp({
     kmsBaseUrl = process.env.KMS_BASE_URL || "http://127.0.0.1:8000",
@@ -36,7 +37,14 @@ function createApp({
     app.get("/health", (req, res) => {
         res.status(200).json({ status: "ok", service: "api-gateway" });
     });
-    app.get("/health/ready", relay);
+    // Legacy rollback preserves the historical KMS-only readiness contract.
+    // In the nominal Supervisor mode, both critical data paths must be available.
+    app.get("/health/ready", migrated
+        ? createIdentityReadiness({
+            kmsBaseUrl, supervisorBaseUrl, supervisorKey,
+            timeoutMs: Math.min(kmsTimeoutMs, 4000),
+        })
+        : relay);
     // Supervisor reaches this route through the internal network; Gateway probes Nginx via DMZ.
     app.get("/health/frontend", async (req, res) => {
         res.setHeader("Cache-Control", "no-store");
