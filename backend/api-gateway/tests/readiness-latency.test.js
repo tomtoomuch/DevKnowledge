@@ -83,6 +83,9 @@ test("RLT-04.1/2/3 compare client deadlines, residual work and recovery",async()
     expect(b.status).toBe(503);expect(b.ms).toBeLessThanOrEqual(4500);
     await pause(2200);expect(f.active()).toBe(0);
   }
-  f.set(0,0);const r=await f.call();record("RLT-04.3","recovery",r);
-  expect(r.status).toBe(200);expect(r.ms).toBeLessThanOrEqual(10000);
+  f.set(0,0);
+  for(let i=0;i<5;i++){
+    const r=await f.call();record("RLT-04.3",i,r);
+    expect(r.status).toBe(200);expect(r.ms).toBeLessThanOrEqual(10000);
+  }
 }));

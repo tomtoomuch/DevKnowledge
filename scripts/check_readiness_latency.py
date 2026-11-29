@@ -28,6 +28,7 @@ class Unverified(RuntimeError):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--offline", action="store_true")
+    parser.add_argument("--group", choices=("all", "http", "mongo", "dns", "health", "lat-a01"), default="all")
     args = parser.parse_args()
     project = PREFIX + uuid4().hex[:12]
     directory = ROOT / "test-results" / project
@@ -44,7 +45,7 @@ def main():
                "-p", project, "-f", str(ROOT / "compose.yaml"),
                "-f", str(ROOT / "tests/compose.identity.yaml"),
                "-f", str(ROOT / "tests/compose.readiness-latency.yaml")]
-    report = {"project": project, "offline": args.offline, "checks": [], "success": False}
+    report = {"project": project, "offline": args.offline, "group": args.group, "checks": [], "success": False}
     started = False
     cookie = None
 
@@ -59,9 +60,15 @@ def main():
     def output(cmd, **kwargs):
         return run(cmd, **kwargs).stdout.strip()
 
+    def persist():
+        tmp = directory / "summary.tmp"
+        tmp.write_text(json.dumps(report, indent=2), encoding="utf-8")
+        tmp.replace(directory / "summary.json")
+
     def record(id_, verdict, **values):
         entry = {"id": id_, "verdict": verdict, **values}
         report["checks"].append(entry)
+        persist()
         print(json.dumps(entry), flush=True)
 
     def verify(condition, message):
@@ -163,13 +170,16 @@ def main():
                 return int(row.get("packets", row.get("stats", {}).get("packets", 0)))
 
             initial = counters()
+            record("INJECTION_START", "PASS", source=source, target=target, dns=dns, delay_ms=ms, interface=dev, qdisc=before)
             yield lambda: counters() - initial
         finally:
             if installed:
                 ns(source, ident)
                 run(cmd + ["tc", "qdisc", "del", "dev", dev, "root", "handle", "1:"])
                 after = json.loads(output(cmd + ["tc", "-j", "qdisc", "show", "dev", dev]))
-                verify(all(q["kind"] == "noqueue" for q in after), "qdisc cleanup failed")
+                clean = all(q["kind"] == "noqueue" for q in after)
+                record("INJECTION_CLEANUP", "PASS" if clean else "FAIL", source=source, target=target, qdisc=after)
+                verify(clean, "qdisc cleanup failed")
 
     client = (ROOT / "tests/readiness_latency.js").read_text()
 
@@ -183,41 +193,71 @@ def main():
         return json.loads(output(cmd + ["api-gateway", "node", "-"], stdin=client,
                                  extra=extra, timeout=40))
 
-    def recover():
-        start = time.monotonic()
-        while True:
+    def recover(start=None, label="recovery"):
+        start = time.monotonic() if start is None else start
+        # The acceptance deadline is unchanged. Continue observation only.
+        elapsed = time.monotonic() - start
+        while elapsed < 60:
             result = measure()
-            if result["results"][0]["status"] == 200:
-                elapsed = time.monotonic() - start
-                verify(elapsed <= 10, "readiness recovery over 10s")
-                return elapsed * 1000
-            verify(time.monotonic() - start < 10, "readiness did not recover")
+            elapsed = time.monotonic() - start
+            status = result["results"][0]["status"]
+            record("RECOVERY_SAMPLE", "OBSERVED", scenario=label,
+                   elapsed_ms=elapsed * 1000, observation=result)
+            if status == 200:
+                accepted = elapsed <= 10
+                record("RECOVERY", "PASS" if accepted else "FAIL",
+                       scenario=label, recovery_ms=elapsed * 1000,
+                       acceptance_ms=10000, observation_limit_ms=60000)
+                return elapsed * 1000, accepted, True
+            if elapsed >= 60:
+                break
             time.sleep(.2)
+        record("RECOVERY", "FAIL", scenario=label, recovery_ms=None,
+               observed_until_ms=elapsed * 1000, acceptance_ms=10000,
+               observation_limit_ms=60000)
+        return None, False, False
 
-    def health(target, budget):
-        start = time.monotonic()
+    def health(target, budget, start=None):
+        start = time.monotonic() if start is None else start
         while True:
             state = inspect("api-gateway")["State"]["Health"]
-            if state["Status"] == target:
-                return (time.monotonic() - start) * 1000
-            verify(time.monotonic() - start < budget, "Docker health transition timeout")
+            elapsed = time.monotonic() - start
+            if state["Status"] == target or elapsed >= budget:
+                return elapsed * 1000, state["Status"] == target and elapsed <= budget
             time.sleep(.25)
 
     def traffic(id_, source, target, ms, repeats, expected):
+        label = f"{id_}/{ms}"
+        good = True
         with delay(source, target, ms) as packets:
-            results = []
-            for _ in range(repeats):
+            for i in range(repeats):
+                before = packets()
                 row = measure()
-                verify(row["live"]["status"] == 200, "Gateway liveness failed")
+                count = packets() - before
                 r = row["results"][0]
-                verify(r["status"] in expected, "unexpected readiness status")
-                verify(r["ms"] <= 4500, "Gateway deadline exceeded")
-                results.append(r)
-            count = packets()
-            verify(count > 0, "injection not observed")
-        recovery = recover()
-        record(id_, "PASS", source=source, target=target, injected_delay_ms=ms,
-               packets=count, observations=results, recovery_ms=recovery)
+                ok = (row["live"]["status"] == 200 and r["status"] in expected
+                      and r["ms"] <= 4500 and count > 0)
+                record("TRAFFIC_SAMPLE", "PASS" if ok else "FAIL", scenario=label,
+                       sample=i, injected_delay_ms=ms, packets=count, observation=row)
+                good = good and ok
+        t0 = time.monotonic()
+        recovery, accepted, restored = recover(t0, label)
+        record(id_, "PASS" if good and accepted else "FAIL", source=source,
+               target=target, injected_delay_ms=ms, recovery_ms=recovery, restored=restored)
+        return restored
+
+    def scenario(id_, action):
+        try:
+            action()
+        except Unverified as exc:
+            record(id_, "NON_VERIFIED", reason=str(exc))
+        except Exception as exc:
+            record(id_, "FAIL", reason=type(exc).__name__ + ": " + str(exc))
+        # Never continue on a potentially contaminated project.
+        _, _, restored = recover(label=id_ + "/post")
+        if not restored:
+            raise RuntimeError("scenario did not restore baseline; remaining group blocked")
+
 
     try:
         preflight()
@@ -234,7 +274,7 @@ def main():
         verify(config["services"]["supervisor"]["environment"]["SUPERVISOR_NETWORK_GUARD"] == "required"
                and config["services"]["api-kms"]["environment"]["KMS_NETWORK_GUARD"] == "required",
                "network guard disabled")
-        verify(config["services"]["api-gateway"]["healthcheck"]["interval"] == "15s",
+        verify(config["services"]["api-gateway"]["healthcheck"]["interval"] in ("15s", "15000ms", "15000000000ns"),
                "non-nominal health interval")
         if not args.offline:
             run(compose + ["pull", "mongodb"], timeout=300)
@@ -252,26 +292,38 @@ def main():
             verify(all(x["status"] == 200 for x in row["results"]), "nominal concurrent probe failed")
             record("N3-concurrency", "PASS", n=n, observations=row["results"],
                    mongo_operation_count=None, residual_operations=None)
-        for id_, source, target in [("RLT-05.1","api-gateway","supervisor"),
-                                     ("RLT-05.2","api-gateway","api-kms")]:
+        for id_, source, target in ([] if args.group not in ("all", "http") else [("RLT-05.1","api-gateway","supervisor"),
+                                     ("RLT-05.2","api-gateway","api-kms")]):
             for ms, n, expected in [(100,5,{200}),(500,5,{200}),(3500,10,{200,503}),
                                     (3900,10,{200,503}),(4100,10,{503}),(6000,5,{503})]:
-                traffic(id_,source,target,ms,n,expected)
-        for id_,source in [("RLT-05.3","supervisor"),("RLT-05.4","api-kms")]:
-            for ms,n in [(500,5),(1500,5),(2300,10),(2700,10),(4000,5)]:
+                scenario(id_, lambda: traffic(id_,source,target,ms,n,expected))
+        for id_,source in ([] if args.group not in ("all", "mongo", "lat-a01") else
+                            ([("RLT-05.3","supervisor")] if args.group == "lat-a01" else
+                             [("RLT-05.3","supervisor"),("RLT-05.4","api-kms")])):
+            profiles = [(500,5),(1500,5),(2300,10),(2700,10),(4000,5)]
+            if args.group == "lat-a01":
+                profiles = [(1500,5),(2300,10),(2500,10),(2700,10),(3000,10),(4000,5)]
+            for ms,n in profiles:
                 # The injected one-way delay is not equivalent to MongoDB operation time.
-                traffic(id_,source,"mongodb",ms,n,{200,503} if ms<4000 else {503})
-        for i in range(3):
-            health("healthy",45)
+                scenario(id_, lambda: traffic(id_,source,"mongodb",ms,n,{200,503} if ms<4000 else {503}))
+        for i in range(3 if args.group in ("all", "health") else 0):
+            _, healthy = health("healthy",45)
+            verify(healthy, "initial health not healthy")
             with delay("api-gateway","supervisor",6000) as packets:
-                unhealthy=health("unhealthy",65)
+                unhealthy, failed = health("unhealthy",65)
+                record("HEALTH_SAMPLE", "PASS" if failed else "FAIL", cycle=i, transition_ms=unhealthy)
+                verify(failed, "Docker unhealthy deadline exceeded")
                 verify(packets()>0,"healthcheck traffic not observed")
                 record("RLT-07.1","PASS",cycle=i,transition_ms=unhealthy)
-            ready_ms=recover()
-            healthy_ms=health("healthy",45)
-            record("RLT-07.2","PASS",cycle=i,readiness_ms=ready_ms,health_ms=healthy_ms)
+            t0=time.monotonic()
+            ready_ms, ready_ok, restored=recover(t0, "RLT-07.2")
+            healthy_ms, healthy_ok=health("healthy",45,t0)
+            record("RLT-07.2","PASS" if ready_ok and healthy_ok else "FAIL",cycle=i,readiness_ms=ready_ms,health_ms=healthy_ms)
+            verify(restored, "health scenario did not restore readiness")
         # DNS must be proven by both filter counters AND measured resolver delay.
         try:
+            if args.group not in ("all", "dns"):
+                raise StopIteration
             with delay("supervisor",None,1500,dns=True) as packets:
                 start=time.monotonic()
                 result=run(compose+["exec","-T","supervisor","node","-e",
@@ -297,27 +349,34 @@ def main():
                 finally:
                     run(compose+["start","supervisor"],timeout=90)
             recover()
+        except StopIteration:
+            pass
         except Unverified as exc:
             record("RLT-06.1/2","NON_VERIFIED",reason=str(exc))
         # No claim of exact MongoDB operation counts or cancellation without instrumentation.
         record("N3-residual","NON_VERIFIED",reason="real operation counts and residual work not instrumented")
-        record("RLT-07.3","NON_VERIFIED" if any(x["verdict"]=="NON_VERIFIED" for x in report["checks"]) else "PASS",
-               offline=args.offline)
-        report["success"]=all(x["verdict"]=="PASS" for x in report["checks"])
+        if args.offline:
+            record("RLT-07.3", "FAIL" if any(x["verdict"]=="FAIL" for x in report["checks"]) else "NON_VERIFIED" if any(x["verdict"]=="NON_VERIFIED" for x in report["checks"]) else "PASS", group=args.group, offline=True)
+        report["success"]=all(x["verdict"] in ("PASS", "OBSERVED") for x in report["checks"])
     except Unverified as exc:
         record("PREFLIGHT_OR_INJECTION","NON_VERIFIED",reason=str(exc))
     except Exception as exc:
         record("EXECUTION","FAIL",reason=str(exc))
     finally:
-        if started:
-            result=run(compose+["down","--volumes","--remove-orphans"],timeout=180,check=False)
-            remaining=output(["docker","ps","-aq","--filter","label=com.docker.compose.project="+project])
-            volumes=output(["docker","volume","ls","-q","--filter","label=com.docker.compose.project="+project])
-            networks=output(["docker","network","ls","-q","--filter","label=com.docker.compose.project="+project])
-            clean=result.returncode==0 and not (remaining or volumes or networks)
-            record("CLEANUP","PASS" if clean else "FAIL")
-            report["success"]=report["success"] and clean
-        (directory/"summary.json").write_text(json.dumps(report,indent=2),encoding="utf-8")
+        try:
+            if started:
+                result=run(compose+["down","--volumes","--remove-orphans"],timeout=180,check=False)
+                remaining=output(["docker","ps","-aq","--filter","label=com.docker.compose.project="+project])
+                volumes=output(["docker","volume","ls","-q","--filter","label=com.docker.compose.project="+project])
+                networks=output(["docker","network","ls","-q","--filter","label=com.docker.compose.project="+project])
+                clean=result.returncode==0 and not (remaining or volumes or networks)
+                record("CLEANUP","PASS" if clean else "FAIL")
+                report["success"]=report["success"] and clean
+        except Exception as exc:
+            record("CLEANUP", "FAIL", reason=type(exc).__name__)
+            report["success"] = False
+        finally:
+            persist()
     print("Report:", directory/"summary.json")
     return 0 if report["success"] else 1
 
