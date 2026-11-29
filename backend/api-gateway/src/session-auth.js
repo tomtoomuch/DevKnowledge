@@ -1,7 +1,8 @@
 "use strict";
 
 // The Gateway is the mandatory browser authentication and authorization boundary.
-// KMS remains the private identity/session backing store (defense in depth).
+// In nominal Supervisor mode, sessions and RBAC belong to Supervisor; legacy
+// KMS session lookup remains explicit only for rollback and test compatibility.
 function sessionCookie(header) {
   const found = (header || "").split(";").map(x => x.trim()).filter(x => x.startsWith("dk_session="));
   return found.length === 1 && /^dk_session=[0-9a-f]{64}$/.test(found[0]) ? found[0] : null;
