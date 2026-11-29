@@ -232,7 +232,7 @@ function createUserManagement(db) {
       }
       if (kind !== "password") {
         if (current._id === actor && (status !== "ACTIVE" || !roles.includes("ADMIN"))) fail(409, "Cannot disable or demote the current administrator");
-        if (current.account_status === "ACTIVE" && oldRoles.includes("ADMIN") &&
+        if (current.account_status === "ACTIVE" && await canManageUsers(current) &&
             (status !== "ACTIVE" || !roles.includes("ADMIN"))) {
           let admins = 0;
           for await (const user of users.find({ account_status: "ACTIVE", deleted_at: null })) {
