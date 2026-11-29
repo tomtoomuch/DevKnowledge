@@ -77,11 +77,24 @@ Seuls les en-têtes autorisés transitent ; le cookie de session `dk_session` es
 du relais Node existant. Les requêtes de connexion sont ralenties et
 les écritures cross-origin refusées.
 
-`GET /health` vérifie la Gateway ; `GET /health/ready` demande la
-readiness du KMS ; `GET /health/frontend` sonde Nginx depuis la Gateway
-à travers la DMZ. Ces sondes techniques ne contiennent pas de secrets.
+`GET /health` est une liveness indépendante ; `GET /health/frontend` sonde Nginx via la DMZ. En mode `supervisor`, `GET /health/ready` agrège en parallèle les deux dépendances ci-dessous. Le mode legacy conserve la sonde KMS historique. Les réponses publiques ne contiennent aucun secret.
 La surveillance agrégée se consulte, après authentification, par
 `GET /api/v1/monitoring/services`.
+
+## Contrat natif de readiness (DOC-41)
+
+| Sonde interne | Succès requis |
+| --- | --- |
+| KMS `GET /health/ready` | 200, JSON status=ok, service=api-kms, dependency=mongodb |
+| Superviseur `GET /internal/v1/health/ready` | 200, JSON status=ok, service=supervisor, mode=active, dependency=mongodb |
+
+La seconde exige le pair Gateway autorisé et `x-service-key` valide (comparaison constante). Mauvais pair/méthode/URL : 404 ; clé invalide : 401 ; mode shadow ou échec de lecture : 503 ; disabled : handler absent. Aucun cookie, JWT, mot de passe ou en-tête client n'est relayé. Huit lectures parallèles `findOne` avec projection _id et timeoutMS 2500 : sessions, users, user_roles, roles, role_permissions, permissions, auth_bootstrap, identity_admin_mutex. Un résultat vide est acceptable ; les sondes simultanées sont mutualisées. Aucun write, bootstrap, réparation, réconciliation ou déverrouillage.
+
+Gateway impose le statut 200, le type JSON et les champs attendus, limite chaque corps à 2048 octets, refuse les redirections, borne les requêtes (4000 ms par défaut) et répond avec Cache-Control: no-store. Succès : `{"status":"ok","service":"api-gateway","dependencies":{"kms":"ok","supervisor":"ok"}}`. Échec d'une dépendance : HTTP 503 `{"status":"error","service":"api-gateway"}`. Les réponses ne divulguent pas la cause interne.
+
+La readiness ne certifie ni les écritures, ni le schéma, ni l'intégrité de tous les documents/grants, ni l'absence de marqueur métier. D036/D037 bloquent l'initialisation avant écoute HTTP si la reprise échoue ; en exploitation, un compte pending est refusé indépendamment de la readiness globale. Compose peut bloquer le démarrage du Gateway ; s'il tourne déjà, l'accès protégé échoue sans fallback. Voir [récupération](../operations/identity-migration.md).
+
+Les gardes DNS restent fail-closed. Le KMS autorise ses sondes loopback indépendamment de la résolution des pairs ; une sonde distante peut échouer si le Superviseur n'est plus résolu. Les délais DNS KMS sont de 1 s par nom ; le garde Superviseur ne définit pas lui-même un délai DNS explicite. Le budget de sonde Gateway de 4 s et celui du healthcheck HTTP de 4 s peuvent se chevaucher (R-CONV-01, injection de latence non qualifiée). Ne pas assimiler les tests de panne à une preuve exhaustive de latence.
 
 ## Vérification
 

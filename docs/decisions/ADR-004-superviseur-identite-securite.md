@@ -98,7 +98,7 @@ distribution sécurisée de cette clé et sa rotation restent une
 étape de déploiement avant l'activation du mode obligatoire.
 Les tests utilisent une clé fixe **uniquement pour la recette**.
 
-Le circuit complet est implémenté et qualifié localement au 24 novembre 2026. L'installation existante reste inchangée. La [procédure de migration](../operations/identity-migration.md) décrit le provisionnement, les sauvegardes/restaurations vérifiées, le retour arrière et la rotation coordonnée.
+Le circuit complet est implémenté et qualifié localement au 24 novembre 2026. Le rapport du 24 novembre atteste une activation locale ultérieure sur une révision antérieure. La baseline consolidée du 29 novembre est qualifiée en CI, mais son activation réelle n'est pas attestée. La [procédure de migration](../operations/identity-migration.md) décrit le provisionnement, les sauvegardes/restaurations vérifiées, le retour arrière et la rotation coordonnée.
 
 **Limite explicitement acceptée pour la phase locale de transition :**
 le vérificateur KMS possède la même clé HMAC que l'émetteur Superviseur,
@@ -132,6 +132,16 @@ Ne pas recréer d'admin automatiquement sur une base non identifiée
 et ne pas supprimer les volumes. Tester sauvegarde, rétablissement,
 redémarrage Compose, session existante, rôles historiques et KMS
 en mode jeton obligatoire avant fusion.
+
+## Complément décisionnel DOC-41 (29 novembre 2026)
+
+- D036 : les grants intégrés ne sont créés que pour un rôle neuf, avec marqueur durable de provisionnement. Une initialisation incomplète marquée bloque le démarrage ; aucune réattribution implicite de droits historiques.
+- D037 : mutations avec révision et marqueur durable, réconciliation idempotente sous mutex persistant, synchronisation différentielle, refus du compte pending. Aucun vol de mutex ni mode dégradé lorsque l'initialisation échoue.
+- Dernier ADMIN : protection d'un compte effectivement habilité, actif, non pending, révision et hash valides structurellement ; ne garantit pas que le mot de passe est connu.
+- Readiness native : Gateway agrège KMS et Superviseur en mode actif, sans cookies. Les huit lectures d'identité attestent l'accès en lecture seulement, pas les writes ni la cohérence métier. Voir [contrat](../architecture/gateway-kms.md) et [runbook](../operations/identity-migration.md).
+- R-CONV-01 : budgets DNS/HTTP non exhaustivement qualifiés ; aucun changement de garde ou timeout décidé. Les gardes IP/DNS ne sont pas une identité cryptographique.
+- DOC-23 : conserver le risque de forge en cas de compromission du secret HS256, la fenêtre résiduelle des JWT déjà émis (60 s maximum), la rotation coordonnée sans kid, TLS/mTLS, audit centralisé, limitation en mémoire des connexions et retrait contrôlé du compte historique large. DOC-22 : revue des frontières et du couplage DNS. DOC-43 : cohérence interbases, distincte de DOC-41.
+- Aucun GO d'activation réelle ou de promotion de branche ne découle de la seule CI. Voir [preuves de convergence](../iterations/doc-41-producer-convergence.md).
 
 ## Découpage de migration
 

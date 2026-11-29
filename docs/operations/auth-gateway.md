@@ -38,12 +38,12 @@ Le script ne crée pas de compte, ne réactive pas un compte désactivé et ne m
 
 ## Diagnostic
 
-- 401 : session absente, expirée ou révoquée, compte désactivé, ou mauvais identifiants.
+- 401 : session absente, expirée ou révoquée, compte désactivé ou pending, ou mauvais identifiants.
 - 403 : droit insuffisant ou écriture cross-origin refusée.
 - 409 : doublon, protection du dernier ADMIN/de l'administrateur courant, ou verrou administratif occupé. Voir la récupération du verrou dans le guide de migration.
 - 412/428 : révision de compte dépassée ou précondition `If-Match` absente.
 - 429 : trop de tentatives de connexion ; attendre la fenêtre indiquée.
-- 503 sur l'identité : Superviseur ou MongoDB indisponible ; aucune bascule vers le KMS historique.
+- 503 sur l'identité : Superviseur ou MongoDB indisponible ; aucune bascule vers le KMS historique. Après une mutation ambiguë, relire le compte et son ETag avant de réessayer ; 503 ne garantit pas l'absence d'écriture.
 - 502/504 sur le métier : relais KMS indisponible ou délai dépassé.
 
 Inspecter les services avec `docker compose ps` et leurs logs, sans publier les ports internes ni journaliser cookies, mots de passe ou clés.
@@ -54,4 +54,6 @@ Les cookies HTTP ne sont pas isolés par numéro de port. Pour deux projets para
 
 La Gateway possède les interfaces `dmz` et `internal`. Le réseau interne est isolé et les gardes IP/DNS refusent les pairs inattendus. La clé de service Gateway/Superviseur et les jetons signés complètent ces gardes. Le Superviseur n'accepte l'identité que depuis Gateway, le KMS n'accepte ses API que depuis Gateway ; les sondes de santé ont leurs règles propres.
 
-`/health/ready` de la Gateway vérifie le KMS, `/health/frontend` vérifie Nginx ; la vue de monitoring agrège l'état des services. Le démarrage Compose attend aussi que le Superviseur soit sain. [Contrat détaillé](../architecture/gateway-kms.md).
+`/health/ready` de la Gateway vérifie conjointement KMS et identité Superviseur en mode actif, `/health/frontend` vérifie Nginx ; la vue de monitoring agrège l'état des services. Le démarrage Compose attend aussi que le Superviseur soit sain. [Contrat détaillé](../architecture/gateway-kms.md).
+
+Un échec de démarrage peut provenir de D036 (rôle marqué incomplet) ou D037 (mutation pending et mutex abandonné). Ne pas contourner les refus ni réinitialiser les comptes : appliquer [le runbook](identity-migration.md). Une readiness 200 ne garantit pas qu'un compte individuel peut s'authentifier.

@@ -97,13 +97,12 @@ Avec le même projet et le même `.env` que lors de la restauration :
 ```powershell
 $env:RESTORED_MONGODB_VOLUME = "devknowledge-restored-IDENTIFIANT_RETOURNE"
 docker compose -f compose.yaml -f compose.recovery.yaml config --quiet
-docker compose stop api-gateway api-kms mongodb
+docker compose stop api-gateway api-kms supervisor mongodb
 docker compose -f compose.yaml -f compose.recovery.yaml up -d --force-recreate
 docker compose -f compose.yaml -f compose.recovery.yaml ps
 ```
 
-Vérifier la readiness et les connaissances via la Gateway avant de reprendre le
-travail. **Conserver cette surcharge pour les démarrages suivants** : démarrer
+Vérifier la readiness conjointe, les connaissances, les comptes, les sessions et les refus RBAC via la Gateway avant de reprendre le travail. **Conserver cette surcharge pour les démarrages suivants** : démarrer
 sans elle sélectionne à nouveau le volume d'origine. Ne supprimer aucun volume
 d'origine dans cette procédure ; un éventuel retour arrière doit tenir compte
 des nouvelles écritures effectuées après récupération.
@@ -123,3 +122,5 @@ hors du volume. Voir [[operations/metrics-sqlite]].
 
 
 Depuis la migration identité, la restauration du Compose actif reprovisionne les deux comptes restreints (KMS métier / Superviseur identité) et vérifie leurs refus d’accès croisé. Voir [la procédure identité](identity-migration.md).
+
+Pour D036/D037, arrêter tous les écrivains avant la sauvegarde, y compris les processus historiques et externes, puis effectuer un restore-check isolé. Le dump inclut les marqueurs d'identité et le mutex : une sauvegarde vérifiée peut donc contenir un état métier pending, et ne justifie pas un démarrage sans diagnostic. Appliquer [le runbook D036/D037](identity-migration.md). Les archives contiennent des données sensibles ; ne pas les versionner ni les publier.

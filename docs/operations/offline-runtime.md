@@ -37,9 +37,19 @@ les deux modes et conserve leurs rapports.
 
 Le test conserve la connexion de la machine hôte ; l'isolation concerne les
 conteneurs testés. Il ne qualifie pas le démarrage de Docker Desktop sur une
-machine physiquement déconnectée ni l'interface navigateur, qui n'existe pas
-encore. La preuve porte sur l'exécution applicative sans route externe, pas
+machine physiquement déconnectée ni une revue visuelle exhaustive du navigateur. La preuve porte sur l'exécution applicative sans route externe, pas
 sur une capture exhaustive du trafic de l'hôte.
+
+## Qualification identité consolidée DOC-41
+
+Depuis la racine, sur des projets et volumes jetables uniquement :
+
+```bash
+python scripts/check_identity_migration.py
+python scripts/check_identity_migration.py --offline
+```
+
+La deuxième campagne réutilise les images préparées sans build ni pull. Les cinq services, les réseaux internes et l'absence de ports hôte sont vérifiés. D036/D037, refus fail-closed, récupération, sessions historiques, panne ciblée MongoDB et restauration isolée sont rejoués. Les rapports sont dans test-results/devknowledge-identity-test-*/summary.json. [CI #169 et preuves](../iterations/doc-41-producer-convergence.md). Ce test ne déconnecte pas physiquement l'hôte et ne valide pas un build complet offline ni l'activation réelle.
 
 ## Préparer le Compose de développement
 
@@ -50,7 +60,7 @@ images de développement pendant que la connexion est disponible :
 ```powershell
 docker compose config --quiet
 docker compose pull mongodb
-docker compose build api-gateway api-kms
+docker compose build api-gateway api-kms frontend supervisor
 ```
 
 Après préparation, le démarrage sans téléchargement ni build s'effectue avec :
@@ -61,7 +71,7 @@ docker compose ps
 ```
 
 La Gateway reste accessible sur le port local configuré, par défaut
-`http://127.0.0.1:3000`. Conserver les mêmes fichiers Compose, le même projet,
+`http://127.0.0.1:4200` (port Gateway interne 3000). Conserver les mêmes fichiers Compose, le même projet,
 le `.env` et les volumes. Si un volume récupéré est utilisé, conserver aussi
 la surcharge décrite dans [[backup-restore]]. Ces commandes de développement
 n'ont pas été exécutées dans la qualification jetable.
@@ -74,8 +84,7 @@ n'ont pas été exécutées dans la qualification jetable.
   quelles images ont été testées, sans verrouiller les builds futurs.
 - Un build complet hors ligne n'est pas qualifié : les caches npm/pip et les
   sources des images de base ne sont pas distribués dans un paquet autonome.
-- Angular, authentification, modèles IA, RAG et synchronisation ne font pas
-  partie du socle actuellement qualifié.
+- Angular et l'identité sont désormais couverts par la recette HTTP consolidée ; modèles IA, RAG et synchronisation restent hors de ce périmètre.
 
 Références : [options de démarrage Compose](https://docs.docker.com/reference/cli/docker/compose/up/),
 [réseau interne Compose](https://docs.docker.com/reference/compose-file/networks/#internal).
