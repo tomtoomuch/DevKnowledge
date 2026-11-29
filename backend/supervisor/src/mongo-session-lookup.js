@@ -60,6 +60,9 @@ function createMongoSessionLookup(db, now = () => new Date()) {
     const roleIds = assignments.map(item => item.role_id);
     const roles = await db.collection("roles")
       .find({ _id: { $in: roleIds } }).limit(100).toArray();
+    // An unresolved historical role is not a harmless omission: do not infer
+    // partial authorization from an inconsistent RBAC graph.
+    if (roles.length !== new Set(roleIds).size) return null;
     // Resolve privileges from the stored RBAC graph, rather than inferring
     // grants for legacy/custom role records that might have been restricted.
     const grants = await db.collection("role_permissions")
