@@ -184,10 +184,10 @@ if (database.roles.updateOne({_id:link.role_id,identity_seed_pending:true},{$uns
         mongo_test("""
 const crypto = require("crypto");
 const user = "27ff2e80-bdab-49c7-8cb1-85a94325f690";
-const admin = database.users.findOne({username_key:"admin"});
+const fixtureAdmin = database.users.findOne({username_key:"admin"});
 const role = database.roles.findOne({code:"READER"});
-if (!admin || !role || !admin.password_hash) throw Error("Invalid D037 fixture");
-database.users.insertOne({_id:user,username:"convergence-pending",username_key:"convergence-pending",account_status:"ACTIVE",password_hash:admin.password_hash,revision:1,deleted_at:null});
+if (!fixtureAdmin || !role || !fixtureAdmin.password_hash) throw Error("Invalid D037 fixture");
+database.users.insertOne({_id:user,username:"convergence-pending",username_key:"convergence-pending",account_status:"ACTIVE",password_hash:fixtureAdmin.password_hash,revision:1,deleted_at:null});
 database.user_roles.insertOne({_id:user+":"+role._id,user_id:user,role_id:role._id,assigned_at:new Date("2020-01-01T00:00:00Z")});
 database.sessions.insertOne({_id:crypto.createHash("sha256").update("d".repeat(64)).digest("hex"),user_id:user,identity_revision:1,created_at:new Date(),expires_at:new Date(Date.now()+28800000)});
 """)

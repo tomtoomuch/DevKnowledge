@@ -4,7 +4,7 @@ const base = "http://127.0.0.1:" + process.env.GATEWAY_PORT;
 const unaffected = "dk_session=" + "c".repeat(64);
 const affected = "dk_session=" + "d".repeat(64);
 const checks = [];
-async function request(path, status, cookie, body) {
+async function request(path, status, cookie, body, inspectResponse) {
     const response = await fetch(base + path, {
         method: body ? "POST" : "GET",
         headers: {...(cookie ? {cookie} : {}), ...(body ? {"content-type":"application/json"} : {})},
@@ -12,6 +12,7 @@ async function request(path, status, cookie, body) {
         signal: AbortSignal.timeout(12000)
     });
     assert.equal(response.status, status, path + " unexpected HTTP status");
+    if (inspectResponse) inspectResponse(response);
     return response.json();
 }
 async function ready() {
@@ -49,8 +50,17 @@ async function main() {
         await ready();
         await request("/api/v1/auth/me",401,affected);
         assert.equal((await request("/api/v1/auth/me",200,unaffected)).username,"legacy-reader");
-        const logged = await request("/api/v1/auth/login",200,null,{username:"convergence-pending",password:"identity-test-password-only"});
+        let newCookie;
+        const logged = await request("/api/v1/auth/login",200,null,{username:"convergence-pending",password:"identity-test-password-only"}, response => {
+            const header = response.headers.get("set-cookie");
+            assert.ok(header, "Recovered login must issue a session cookie");
+            newCookie = header.split(";")[0];
+            assert.match(newCookie, /^dk_session=[0-9a-f]{64}$/);
+            assert.notEqual(newCookie, affected);
+        });
         assert.equal(logged.username,"convergence-pending");
+        assert.deepEqual(logged.permissions, ["knowledge.read"]);
+        assert.equal((await request("/api/v1/auth/me",200,newCookie)).user_id,logged.user_id);
         checks.push("INT-04/06 old affected session denied; new login and unrelated historical session work");
         break;
     default:
