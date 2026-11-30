@@ -1,79 +1,117 @@
-# Relais Gateway → KMS — STAB-06
+# Communication obligatoire : Angular → Gateway → Superviseur / KMS
 
-La Gateway est le point d'entrée HTTP par défaut du Compose local. Les cinq
-opérations CRUD sont accessibles sur `http://127.0.0.1:3000/api/v1/knowledges`
-avec les mêmes corps JSON, filtres, pagination et statuts métier que le KMS.
-`GATEWAY_PORT` permet de changer ce port. MongoDB et le KMS ne publient aucun
-port sur l'hôte dans `compose.yaml`.
+## Contrat des flux — Gateway point d'entrée unique
 
-## Contrat du relais
+**Tout trafic extérieur (frontend Angular inclus) arrive d'abord au
+Gateway Express.** Son port interne `GATEWAY_PORT` (3000 par défaut)
+est l'unique port publié localement, sous
+`127.0.0.1:${FRONTEND_PORT:-4200}`.
 
-- Chemins admis : `/api/v1/knowledges` et `/api/v1/knowledges/{id}` ; l'identifiant
-  est un segment alphanumérique avec tirets (UUID canonique). Les identifiants
-  mal formés admis par ce routage sont validés par le KMS. Un slash final est
-  retiré avant transmission pour éviter une redirection vers le service interne.
-- Les méthodes, paramètres de requête et octets du corps sont transmis sans
-  transformation JSON. Les réponses KMS, notamment 201, 204, 404, 405, 422 et
-  503, conservent leur statut et leur corps. Aucune écriture n'est réessayée.
-- Corps entrant limité à **1 Mio** (413 au-delà), compression entrante refusée
-  (415). Ces limites sont propres à l'entrée Gateway ; le contrat KMS est inchangé.
-- Destination fixée par `KMS_BASE_URL`, une origine HTTP(S) sans chemin ni
-  identifiants. Compose impose `http://api-kms:8000`. Hors Docker, la valeur
-  par défaut est `http://127.0.0.1:8000`.
-- Seuls `Accept`, `Content-Type`, `Accept-Language` et `If-Match` sont transmis depuis le
-  client. `Content-Length` est recalculé. Cookies, Authorization, identités
-  déclarées, en-têtes Forwarded et en-têtes de connexion ne sont pas transmis.
-- Les en-têtes de réponse admis sont `Content-Type`, `Content-Language`, `Allow`,
-  `Retry-After`, `ETag` et `Cache-Control`, hors en-têtes désignés par `Connection`.
-  Aucun cookie ou en-tête interne n'est réexposé.
-- Délai maximal global vers le KMS : `KMS_TIMEOUT_MS`, par défaut **10 secondes**,
-  entier entre 1 et 60 000 ms. Il couvre connexion et transfert de réponse.
-  Une connexion impossible produit 502 ; un dépassement de délai produit 504.
-  Ces erreurs ne contiennent pas d'adresse interne ou de détails techniques.
-- Les redirections amont sont refusées (502), sans les suivre. Une interruption
-  après le début d'une réponse coupe le flux : le client doit considérer cette
-  réponse comme incomplète. La déconnexion du client ferme la requête amont.
+```text
+Navigateur --HTTP localhost:4200/4201--> Gateway Express
+                                             |
+                    +------------------------+-----------------------+
+                    | dmz                    | internal              | internal
+                    v                        v                       v
+              Angular/Nginx             Superviseur               KMS FastAPI
+              (HTML, JS, CSS)        (identité, sessions,       (métier, vérification
+                                     émission des JWT)          des JWT internes)
+                                             |                       |
+                                             +------ MongoDB --------+
+                                              comptes distincts
 
-Le relais utilise les modules HTTP(S) de Node ; aucune dépendance supplémentaire.
-La réponse est transférée en flux avec la gestion de débit native des streams.
-Référence : [API HTTP Node](https://nodejs.org/api/http.html).
-
-## Santé et exposition
-
-`GET /health` vérifie seulement la vivacité de la Gateway. `GET /health/ready`
-relaie la readiness du KMS : 200 quand MongoDB est accessible, 503 quand le KMS
-signale une panne MongoDB, 502 si le KMS est injoignable, 504 s'il ne répond pas
-dans le délai. Le healthcheck Docker de la Gateway vise cette readiness.
-
-La Gateway dépend du KMS `healthy` au démarrage, lui-même dépendant de MongoDB.
-`depends_on` organise ce démarrage ; il ne redémarre pas automatiquement les
-services quand une dépendance tombe. Les healthchecks rendent la panne visible
-et les nouvelles requêtes fonctionnent après rétablissement de la dépendance.
-
-Pour un accès direct de diagnostic au KMS/OpenAPI :
-
-```bash
-docker compose -f compose.yaml -f compose.debug.yaml up -d --build
+Seule la Gateway publie un port hôte.
 ```
 
-OpenAPI devient alors accessible à `http://127.0.0.1:8000/docs`. Pour revenir à
-l'exposition normale, recréer le KMS sans cette surcharge :
+Les ressources du frontend passent par un reverse-proxy **GET/HEAD**
+dans Express vers `http://frontend:80` sur `dmz`. Aucun cookie
+de session ni jeton utilisateur n'est transmis à Nginx. Les URL
+`/api/v1/*` sont prises en charge par la Gateway elle-même puis
+relayées au Superviseur pour l'identité et les comptes, ou au KMS avec un jeton interne pour le métier, sur `internal` après authentification et contrôle RBAC.
+Les chemins inconnus sous `/api/` ou `/health/` retournent 404
+sans tomber dans la page Angular.
+
+Nginx reste privé, relié exclusivement à `dmz`, et rejette `/api/`.
+L'interface Angular utilise uniquement des URL relatives
+`/api/v1/*` vers le Gateway. Les autres microservices n'ont aucun
+port publié sur l'hôte. La Gateway est seule à posséder les deux
+interfaces réseau `dmz` et `internal`.
+
+Le KMS et le Supervisor ont leurs gardes provisoires de pairs réseau :
+sur `/api/v1`, KMS n'accepte que la Gateway ; ses sondes
+`/health` et `/health/ready` acceptent également le Supervisor,
+ainsi que l'adresse loopback pour le healthcheck local. Le Supervisor
+n'accepte `/snapshot` que depuis le KMS ; son `/health` est réservé
+à son propre healthcheck loopback. Les appels inattendus reçoivent 404.
+MongoDB n'expose pas de route HTTP ; son accès requiert les identifiants
+MongoDB applicatifs.
+
+Ces contrôles d'origine utilisent les adresses IP obtenues par le DNS
+interne Docker. Uvicorn ignore les en-têtes proxy entrants pour déterminer
+l'adresse du pair : ils ne prouvent **pas** l'identité cryptographique
+du service appelant et ne protègent pas contre un conteneur compromis
+ayant des privilèges réseau élevés. Le circuit d'identité utilise également une clé partagée Gateway/Superviseur et des jetons HS256 émis par le Superviseur pour le KMS. Les gardes échouent de
+façon sécurisée si la résolution DNS interne échoue.
+
+## Authentification et autorisation
+
+La Gateway porte la responsabilité du contrôle d'accès HTTP externe :
+vérification du cookie de session opaque `dk_session`, interrogation
+du référentiel d'identité du Superviseur et vérification des permissions
+avant tout relais métier. Les identifiants et sessions persistent dans MongoDB sous l'autorité du Superviseur. Le KMS vérifie la signature, l'audience, l'expiration et la permission du jeton interne. Les routes d'identité KMS sont absentes en mode obligatoire. La création du premier administrateur se fait par `scripts/bootstrap_supervisor.py`, jamais par une route publique. Voir [la migration identité](../operations/identity-migration.md).
+
+Voir [le guide Authentification et ports](../operations/auth-gateway.md).
+
+## Relais HTTP
+
+Les chemins sont déclarés explicitement dans Express, en particulier
+`/api/v1/knowledges`, `/api/v1/auth/*`, les catalogues et
+`GET /api/v1/monitoring/services`. Les routes métier CRUD acceptent
+seulement la collection et un segment d'identifiant, avec les méthodes
+et les contrôles d'accès requis. La Gateway ne relaie pas les routes
+arbitraires du KMS et refuse de servir l'application Angular
+pour les routes API inexistantes.
+
+Seuls les en-têtes autorisés transitent ; le cookie de session `dk_session` est envoyé uniquement au Superviseur. Le KMS reçoit le jeton interne émis pour la requête, jamais le cookie, le bearer navigateur ou des identités déclarées par le navigateur. Taille du corps métier plafonnée
+à 1 Mio ; délais, réponses de panne et validation suivent le contrat
+du relais Node existant. Les requêtes de connexion sont ralenties et
+les écritures cross-origin refusées.
+
+`GET /health` est une liveness indépendante ; `GET /health/frontend` sonde Nginx via la DMZ. En mode `supervisor`, `GET /health/ready` agrège en parallèle les deux dépendances ci-dessous. Le mode legacy conserve la sonde KMS historique. Les réponses publiques ne contiennent aucun secret.
+La surveillance agrégée se consulte, après authentification, par
+`GET /api/v1/monitoring/services`.
+
+## Contrat natif de readiness (DOC-41)
+
+| Sonde interne | Succès requis |
+| --- | --- |
+| KMS `GET /health/ready` | 200, JSON status=ok, service=api-kms, dependency=mongodb |
+| Superviseur `GET /internal/v1/health/ready` | 200, JSON status=ok, service=supervisor, mode=active, dependency=mongodb |
+
+La seconde exige le pair Gateway autorisé et `x-service-key` valide (comparaison constante). Mauvais pair/méthode/URL : 404 ; clé invalide : 401 ; mode shadow ou échec de lecture : 503 ; disabled : handler absent. Aucun cookie, JWT, mot de passe ou en-tête client n'est relayé. Huit lectures parallèles `findOne` avec projection _id et timeoutMS 2500 : sessions, users, user_roles, roles, role_permissions, permissions, auth_bootstrap, identity_admin_mutex. Un résultat vide est acceptable ; les sondes simultanées sont mutualisées. Aucun write, bootstrap, réparation, réconciliation ou déverrouillage.
+
+Gateway impose le statut 200, le type JSON et les champs attendus, limite chaque corps à 2048 octets, refuse les redirections, borne les requêtes (4000 ms par défaut) et répond avec Cache-Control: no-store. Succès : `{"status":"ok","service":"api-gateway","dependencies":{"kms":"ok","supervisor":"ok"}}`. Échec d'une dépendance : HTTP 503 `{"status":"error","service":"api-gateway"}`. Les réponses ne divulguent pas la cause interne.
+
+La readiness ne certifie ni les écritures, ni le schéma, ni l'intégrité de tous les documents/grants, ni l'absence de marqueur métier. D036/D037 bloquent l'initialisation avant écoute HTTP si la reprise échoue ; en exploitation, un compte pending est refusé indépendamment de la readiness globale. Compose peut bloquer le démarrage du Gateway ; s'il tourne déjà, l'accès protégé échoue sans fallback. Voir [récupération](../operations/identity-migration.md).
+
+Les gardes DNS restent fail-closed. Le KMS autorise ses sondes loopback indépendamment de la résolution des pairs ; une sonde distante peut échouer si le Superviseur n'est plus résolu. Les délais DNS KMS sont de 1 s par nom ; le garde Superviseur ne définit pas lui-même un délai DNS explicite. Le budget de sonde Gateway de 4 s et celui du healthcheck HTTP de 4 s peuvent se chevaucher (R-CONV-01, injection de latence non qualifiée). Ne pas assimiler les tests de panne à une preuve exhaustive de latence.
+
+## Vérification
 
 ```bash
-docker compose -f compose.yaml up -d --force-recreate api-kms
+docker compose --env-file .env config --quiet
+docker compose --env-file .env ps
 ```
 
-Les exemples historiques visant directement le port 8000 nécessitent désormais
-ce mode de diagnostic ; les appels CRUD habituels doivent utiliser le port Gateway.
+Dans `ps`, **seule la Gateway** présente un port hôte lié à
+`127.0.0.1` (4200 vers 3000 par défaut).
+Frontend, KMS, MongoDB et Supervisor n'ont aucun port publié.
+Pour inspecter un service de manière autorisée, employer
+`docker compose exec` sur son conteneur ; ne pas publier directement
+ses ports. L'ancienne superposition `compose.debug.yaml` de
+publication du KMS a été retirée.
 
-## Validation et limites
-
-Les tests Gateway utilisent un serveur HTTP réel sur port éphémère. Ils couvrent
-la transmission, les statuts, les en-têtes, les tailles, les chemins exclus, les
-délais, les interruptions et la configuration. `python scripts/check_stabilization.py`
-exécute aussi les cinq opérations via les vrais conteneurs, avec MongoDB isolé,
-puis les coupures MongoDB et KMS et leur reprise. La CI rejoue ces scénarios.
-
-Ce relais n'introduit **aucune authentification ou autorisation**. Il reste local,
-le créateur demeure anonyme, et l'ADR-003 doit être tranché avant l'ajout d'identité.
-STAB-08 ajoute les écritures conditionnelles obligatoires ([[knowledge-concurrency]]) et les outils de sauvegarde/restauration ([[../operations/backup-restore]]).
+La CI est configurée pour vérifier la topologie, la propagation HTTP par la
+Gateway, les refus d'accès, les jetons interservices et les scénarios de reprise.
+La signature asymétrique et la rotation à clés multiples restent un lot de
+durcissement distinct de la migration qualifiée localement.

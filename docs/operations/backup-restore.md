@@ -14,11 +14,15 @@ python scripts/mongodb_backup.py backup backups/avant-travail
 ```
 
 MongoDB doit être démarré. La commande interrompt temporairement les services
-Gateway/KMS qui étaient en marche, puis les redémarre même si le dump échoue.
+Gateway/KMS/Superviseur qui étaient en marche, puis les redémarre même si le dump échoue.
 Un service initialement arrêté reste arrêté. Pour une sauvegarde cohérente de
 ce MongoDB autonome, ne pas exécuter d'autres outils d'écriture directe pendant
 l'opération. L'outil compare aussi l'état avant et après le dump et refuse de
 certifier une base modifiée entre ces deux lectures.
+
+Les collections de relations `relation_types` et `knowledge_relations`
+sont sauvegardées avec les connaissances : l'exportation partielle de
+`knowledge_items` seule ne permettrait pas de restaurer les liens.
 
 Le dossier contient `database.archive.gz` (BSON compressé, via `mongodump`) et
 `manifest.json` : date UTC, version MongoDB, SHA-256 de l'archive, empreinte et
@@ -93,16 +97,30 @@ Avec le même projet et le même `.env` que lors de la restauration :
 ```powershell
 $env:RESTORED_MONGODB_VOLUME = "devknowledge-restored-IDENTIFIANT_RETOURNE"
 docker compose -f compose.yaml -f compose.recovery.yaml config --quiet
-docker compose stop api-gateway api-kms mongodb
+docker compose stop api-gateway api-kms supervisor mongodb
 docker compose -f compose.yaml -f compose.recovery.yaml up -d --force-recreate
 docker compose -f compose.yaml -f compose.recovery.yaml ps
 ```
 
-Vérifier la readiness et les connaissances via la Gateway avant de reprendre le
-travail. **Conserver cette surcharge pour les démarrages suivants** : démarrer
+Vérifier la readiness conjointe, les connaissances, les comptes, les sessions et les refus RBAC via la Gateway avant de reprendre le travail. **Conserver cette surcharge pour les démarrages suivants** : démarrer
 sans elle sélectionne à nouveau le volume d'origine. Ne supprimer aucun volume
 d'origine dans cette procédure ; un éventuel retour arrière doit tenir compte
 des nouvelles écritures effectuées après récupération.
 
 Références : [mongodump](https://www.mongodb.com/docs/database-tools/mongodump/),
 [mongorestore](https://www.mongodb.com/docs/database-tools/mongorestore/).
+
+## Magasin SQLite des métriques du Superviseur (PR #14)
+
+La sauvegarde BSON présentée ci-dessus concerne exclusivement MongoDB.
+Le volume dédié `supervisor-metrics` et sa base SQLite3 ne sont
+**pas inclus** dans `database.archive.gz`. La sauvegarde cohérente
+SQLite repose sur l'API de backup en ligne `node:sqlite.backup()` et
+le script `backend/supervisor/src/metrics-backup.js`, avec contrôle
+d'intégrité, refus d'écraser un fichier existant et copie de l'archive
+hors du volume. Voir [[operations/metrics-sqlite]].
+
+
+Depuis la migration identité, la restauration du Compose actif reprovisionne les deux comptes restreints (KMS métier / Superviseur identité) et vérifie leurs refus d’accès croisé. Voir [la procédure identité](identity-migration.md).
+
+Pour D036/D037, arrêter tous les écrivains avant la sauvegarde, y compris les processus historiques et externes, puis effectuer un restore-check isolé. Le dump inclut les marqueurs d'identité et le mutex : une sauvegarde vérifiée peut donc contenir un état métier pending, et ne justifie pas un démarrage sans diagnostic. Appliquer [le runbook D036/D037](identity-migration.md). Les archives contiennent des données sensibles ; ne pas les versionner ni les publier.

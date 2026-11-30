@@ -2,7 +2,7 @@
 
 Interface locale du CRUD de connaissances. Le navigateur communique
 uniquement avec la Gateway Express. L'authentification locale est obligatoire
-en exploitation, et les permissions sont appliquées côté KMS.
+en exploitation. Le Superviseur porte les comptes et sessions ; le KMS vérifie les jetons internes et leurs permissions.
 
 ## Docker Compose (recommandé)
 
@@ -19,7 +19,7 @@ Si un Dockerfile est annoncé absent, vérifier la branche active avec
 Depuis un sous-dossier, revenir à la racine avant de lancer Compose ;
 ne pas utiliser une configuration `COMPOSE_FILE` pointant vers un autre dépôt.
 
-Avec la configuration .env locale existante, depuis la racine :
+Après préparation de la configuration et, pour une installation existante, la [migration identité](../../docs/operations/identity-migration.md), depuis la racine :
 
     docker compose config --quiet
     docker compose up -d --build
@@ -28,7 +28,7 @@ Avec la configuration .env locale existante, depuis la racine :
 À la première installation, les conteneurs démarrent mais les connaissances
 restent privées jusqu'à la création de l'administrateur. Depuis la racine :
 
-    docker compose exec api-kms python -m app.auth.bootstrap_admin --username admin
+    python scripts/bootstrap_supervisor.py --username admin
 
 La commande demande deux fois un mot de passe de 12 à 256 caractères, sans
 l'inscrire dans l'historique Git Bash ou dans .env. Ne l'exécuter qu'une
@@ -37,20 +37,29 @@ un compte existe déjà ou si le marqueur de bootstrap est présent.
 
 Ouvrir [http://127.0.0.1:4200](http://127.0.0.1:4200) (paramètre FRONTEND_PORT pour le port hôte)
 et se connecter avec le compte créé.
-Le conteneur Nginx sert les fichiers Angular et relaie /api/ vers
-api-gateway sur le port GATEWAY_PORT au sein du réseau Compose. Les conteneurs KMS et MongoDB
-ne sont pas exposés à Internet. Ne jamais utiliser down --volumes pour
+Le port 4200 appartient exclusivement à **l'API Gateway Express**.
+Le Gateway relaie les pages et assets Angular à Nginx **interne**
+sur la DMZ, puis les URL /api/v1/ au KMS sur le réseau interne.
+Nginx refuse /api/ et ne publie aucun port. KMS et MongoDB
+ne sont pas exposés sur l'hôte. Ne jamais utiliser down --volumes pour
 arrêter le projet contenant tes données de développement.
 
 ## Développement Angular
 
-Démarrer d'abord la Gateway, puis avec Node.js compatible Angular 20 :
+Pour le développement, construire et tester Angular puis reconstruire
+le frontend privé dans Compose, afin que **même le développement** soit
+consulté depuis le Gateway sans exposer le serveur Angular directement :
 
     cd frontend/ui-app
     npm install
-    npm start
+    npm run build
+    npm test
+    cd ../..
+    docker compose --env-file .env up -d --build
 
-Le proxy du serveur de développement envoie /api vers 127.0.0.1:3000.
+L'URL de recette reste http://127.0.0.1:4200. Ne pas exposer
+`npm start` directement dans le parcours DevKnowledge : cela contournerait
+l'unique point d'entrée.
 Tests et construction :
 
     npm run build
@@ -177,6 +186,32 @@ par UUID ; l'API possède la pagination nécessaire à une interface de
 recherche avancée. Les catalogues sont immuables : pas de renommage ni
 de suppression dans cette itération. La création d'une référence de catalogue
 est immédiate, même si l'édition de la fiche est ensuite abandonnée.
+
+## Recette des relations (itération 8)
+
+1. Créer deux fiches A et B, copier l'UUID de B depuis sa vue de détail.
+2. Dans A, choisir le type `DEPENDS_ON`, saisir l'UUID de B et enregistrer.
+   Vérifier que la fiche A montre un lien dirigé vers B, puis depuis B
+   retrouver la relation entrante.
+3. Ajouter une relation `RELATED_TO` entre A et B, puis tenter
+   d'ajouter la même relation entre B et A : résultat attendu HTTP 409.
+4. Vérifier qu'un lien `DEPENDS_ON` de B vers A peut exister
+   indépendamment de celui de A vers B.
+5. Ajouter une note, la modifier avec ETag puis reproduire un conflit 412
+   depuis une seconde session ayant conservé une ancienne révision.
+6. Délier une relation : les deux fiches restent accessibles.
+7. Rejeter une auto-relation (422), un type inexistant (422),
+   un UUID cible inexistant ou supprimé logiquement (422).
+8. READER : lecture seule. EDITOR : créer, annoter mais pas délier.
+   ADMIN : toutes les opérations autorisées. Les identifiants UUID sont
+   copiables depuis la vue de détail de chaque fiche.
+
+**Limites :** l'éditeur saisit un UUID comme cible (pas encore de
+recherche/autocomplétion de connaissances). La pagination se fait par
+lot de 20. Une relation créée avant la suppression logique d'un
+de ses nœuds reste physiquement stockée pour la traçabilité ;
+la liste de relations exige une fiche de départ active. Une politique
+de purge ou d'archivage des liens reste à définir.
 
 ## Recette manuelle
 

@@ -19,6 +19,7 @@ import { TechnologyRecord, TechnologyVersionRecord } from './models/technology.m
 import { AuthService, LocalIdentity } from './services/auth.service';
 import { UserAdminComponent } from './components/user-admin.component';
 import { MonitoringComponent } from './components/monitoring.component';
+import { KnowledgeRelationsComponent } from './components/knowledge-relations.component';
 
 type EditorMode = 'view' | 'create' | 'edit';
 const PAGE_SIZE = 20;
@@ -26,7 +27,7 @@ const PAGE_SIZE = 20;
 @Component({
   selector: 'app-root',
   standalone: true,
-  imports: [CommonModule, ReactiveFormsModule, UserAdminComponent, MonitoringComponent],
+  imports: [CommonModule, ReactiveFormsModule, UserAdminComponent, MonitoringComponent, KnowledgeRelationsComponent],
   templateUrl: './app.component.html',
   styleUrl: './app.component.css',
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -197,9 +198,17 @@ export class AppComponent implements OnInit {
         this.signedIn(principal);
       },
       error: (error: unknown) => {
-        this.loginError.set(error instanceof HttpErrorResponse && error.status === 429
-          ? 'Trop de tentatives. Réessaie après une minute.'
-          : 'Connexion refusée. Vérifie les identifiants et le compte administrateur initial.');
+        if (error instanceof HttpErrorResponse && error.status === 429) {
+          this.loginError.set('Trop de tentatives. Réessaie après une minute.');
+        } else if (error instanceof HttpErrorResponse && error.status === 401) {
+          this.loginError.set('Identifiants invalides ou compte absent. Dans une nouvelle instance de test, initialise d’abord l’administrateur local.');
+        } else if (error instanceof HttpErrorResponse && error.status === 403) {
+          this.loginError.set('Connexion bloquée par la politique de sécurité de la Gateway. Vérifie l’URL et le protocole utilisés.');
+        } else if (error instanceof HttpErrorResponse && [502, 503, 504].includes(error.status)) {
+          this.loginError.set('Le service d’identité n’est pas disponible via la Gateway. Vérifie l’état du KMS.');
+        } else {
+          this.loginError.set('Impossible de joindre la Gateway. Vérifie les conteneurs et la connexion au frontend.');
+        }
       },
     });
   }
@@ -535,6 +544,11 @@ export class AppComponent implements OnInit {
     this.configureDetails('CODE_SNIPPET');
     this.editor.markAsPristine();
     this.mode.set('create');
+  }
+
+  openLinkedKnowledge(id: string): void {
+    if (!this.mayLeaveEditor()) return;
+    this.fetchDetail(id);
   }
 
   openKnowledge(item: Knowledge): void {

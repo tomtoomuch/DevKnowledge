@@ -1,16 +1,14 @@
 services:
   frontend:
-    environment:
-      GATEWAY_PORT: ${GATEWAY_PORT:-3000}
     image: devknowledge-frontend:latest
     build:
       context: ./frontend/ui-app
       dockerfile: Dockerfile
-    ports:
-      - "127.0.0.1:${FRONTEND_PORT:-4200}:80"
-    depends_on:
-      api-gateway:
-        condition: service_healthy
+    # No host port: only Express Gateway is the external entry point.
+    expose:
+      - "80"
+    networks:
+      - dmz
     restart: unless-stopped
 
   api-gateway:
@@ -24,11 +22,27 @@ services:
       KMS_BASE_URL: http://api-kms:8000
       KMS_TIMEOUT_MS: ${KMS_TIMEOUT_MS:-10000}
       GATEWAY_PUBLIC_SCHEME: ${GATEWAY_PUBLIC_SCHEME:-http}
+      AUTH_MODE: required
+      GATEWAY_IDENTITY_AUTHORITY: supervisor
+      SUPERVISOR_BASE_URL: http://supervisor:9109
+      SUPERVISOR_GATEWAY_KEY: ${SUPERVISOR_GATEWAY_KEY:?SUPERVISOR_GATEWAY_KEY_required}
+      AUTH_COOKIE_SECURE: ${AUTH_COOKIE_SECURE:-false}
       NODE_ENV: production
+      FRONTEND_BASE_URL: http://frontend:80
+    # This is the ONLY published port, serving both Angular and /api/v1.
     ports:
-      - "127.0.0.1:${GATEWAY_PORT:-3000}:${GATEWAY_PORT:-3000}"
+      - "127.0.0.1:${FRONTEND_PORT:-4200}:${GATEWAY_PORT:-3000}"
+    expose:
+      - "${GATEWAY_PORT:-3000}"
+    networks:
+      - dmz
+      - internal
     depends_on:
       api-kms:
+        condition: service_healthy
+      frontend:
+        condition: service_healthy
+      supervisor:
         condition: service_healthy
 
     healthcheck:
@@ -52,11 +66,16 @@ services:
       MONGODB_HOST: mongodb
       MONGODB_PORT: ${MONGODB_PORT:-27017}
       MONGODB_DATABASE: ${MONGODB_DATABASE:?MONGODB_DATABASE_required}
-      MONGODB_USERNAME: ${MONGODB_APP_USERNAME:?MONGODB_APP_USERNAME_required}
-      MONGODB_PASSWORD: ${MONGODB_APP_PASSWORD:?MONGODB_APP_PASSWORD_required}
+      MONGODB_USERNAME: ${MONGODB_KMS_USERNAME:?MONGODB_KMS_USERNAME_required}
+      MONGODB_PASSWORD: ${MONGODB_KMS_PASSWORD:?MONGODB_KMS_PASSWORD_required}
       MONGODB_AUTH_SOURCE: ${MONGODB_AUTH_SOURCE:?MONGODB_AUTH_SOURCE_required}
       AUTH_MODE: required
+      KMS_NETWORK_GUARD: required
+      KMS_SERVICE_TOKEN_MODE: required
+      SUPERVISOR_KMS_TOKEN_KEY: ${SUPERVISOR_KMS_TOKEN_KEY:?SUPERVISOR_KMS_TOKEN_KEY_required}
       AUTH_COOKIE_SECURE: ${AUTH_COOKIE_SECURE:-false}
+    networks:
+      - internal
     depends_on:
       mongodb:
         condition: service_healthy
@@ -72,6 +91,51 @@ services:
       start_period: 10s
     restart: unless-stopped
 
+  supervisor:
+    image: devknowledge-supervisor:latest
+    build:
+      context: ./backend/supervisor
+      dockerfile: Dockerfile
+    environment:
+      GATEWAY_PORT: ${GATEWAY_PORT:-3000}
+      GPU_MONITOR_ENABLED: "false"
+      SUPERVISOR_NETWORK_GUARD: required
+      # The normal stack has a single identity authority. Existing installations
+      # must provision the new restricted accounts before restarting this stack.
+      SUPERVISOR_IDENTITY_MODE: active
+      SUPERVISOR_GATEWAY_KEY: ${SUPERVISOR_GATEWAY_KEY:?SUPERVISOR_GATEWAY_KEY_required}
+      SUPERVISOR_KMS_TOKEN_KEY: ${SUPERVISOR_KMS_TOKEN_KEY:?SUPERVISOR_KMS_TOKEN_KEY_required}
+      MONGODB_HOST: mongodb
+      MONGODB_PORT: ${MONGODB_PORT:-27017}
+      MONGODB_DATABASE: ${MONGODB_DATABASE:?MONGODB_DATABASE_required}
+      MONGODB_USERNAME: ${MONGODB_SUPERVISOR_USERNAME:?MONGODB_SUPERVISOR_USERNAME_required}
+      MONGODB_PASSWORD: ${MONGODB_SUPERVISOR_PASSWORD:?MONGODB_SUPERVISOR_PASSWORD_required}
+      MONGODB_AUTH_SOURCE: ${MONGODB_AUTH_SOURCE:?MONGODB_AUTH_SOURCE_required}
+      METRICS_DB_PATH: /var/lib/devknowledge-supervisor/metrics.sqlite3
+      METRICS_SAMPLE_INTERVAL_MS: "60000"
+    depends_on:
+      mongodb:
+        condition: service_healthy
+    networks:
+      - internal
+    # Writable data volume despite an otherwise read-only container filesystem.
+    volumes:
+      - supervisor-metrics:/var/lib/devknowledge-supervisor
+    expose:
+      - "9109"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:9109/health', {signal: AbortSignal.timeout(2000)}).then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+
   mongodb:
     image: mongo:8.0
     environment:
@@ -81,10 +145,19 @@ services:
       MONGODB_DATABASE: ${MONGODB_DATABASE:?MONGODB_DATABASE_required}
       MONGODB_APP_USERNAME: ${MONGODB_APP_USERNAME:?MONGODB_APP_USERNAME_required}
       MONGODB_APP_PASSWORD: ${MONGODB_APP_PASSWORD:?MONGODB_APP_PASSWORD_required}
+      MONGODB_KMS_USERNAME: ${MONGODB_KMS_USERNAME:?MONGODB_KMS_USERNAME_required}
+      MONGODB_KMS_PASSWORD: ${MONGODB_KMS_PASSWORD:?MONGODB_KMS_PASSWORD_required}
+      MONGODB_SUPERVISOR_USERNAME: ${MONGODB_SUPERVISOR_USERNAME:?MONGODB_SUPERVISOR_USERNAME_required}
+      MONGODB_SUPERVISOR_PASSWORD: ${MONGODB_SUPERVISOR_PASSWORD:?MONGODB_SUPERVISOR_PASSWORD_required}
+    networks:
+      - internal
     volumes:
       - mongodb:/data/db
+      # Explicitly named to avoid anonymous volumes after container recreation.
+      - mongodb-configdb:/data/configdb
       # Scripts officiels d'initialisation : executes uniquement sur volume vierge.
       - ./backend/mongodb/init/01-create-app-user.js:/docker-entrypoint-initdb.d/01-create-app-user.js:ro
+      - ./backend/mongodb/ops/provision-identity-owners.js:/docker-entrypoint-initdb.d/02-identity-owners.js:ro
     healthcheck:
       test:
         - CMD
@@ -96,7 +169,23 @@ services:
       timeout: 5s
       retries: 5
       start_period: 30s
+    stop_grace_period: 60s
     restart: unless-stopped
 
 volumes:
   mongodb:
+    driver: local
+  mongodb-configdb:
+    driver: local
+  supervisor-metrics:
+    driver: local
+
+networks:
+  # The frontend and Gateway share only this edge network.
+  # It is Compose-managed and NOT an existing/public Docker external network.
+  dmz:
+    driver: bridge
+  # KMS, MongoDB and Supervisor have no route to the external Internet.
+  internal:
+    driver: bridge
+    internal: true

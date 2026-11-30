@@ -36,12 +36,12 @@ Son assistant IA doit s'appuyer sur le corpus autorisé de l'utilisateur, citer 
 | RAG Service       | Python / FastAPI  | Recherche documentaire et orchestration IA            |
 | MCP Server        | Python / Fast MCP | Exposition contrôlée d'outils et de ressources        |
 | Embedding Worker  | Python            | Calcul des embeddings et indexation                   |
-| Base métier       | MongoDB           | Persistance des connaissances et données applicatives |
+| Base métier cible | PostgreSQL        | Données métier relationnelles, connaissances et RNCP (migration à définir) |\n| Base actuelle et IA | MongoDB         | Stockage actuel des connaissances, futur magasin de métadonnées et LLM |\n| Métriques locales | SQLite 3         | Historique de santé et de GPU du Superviseur |
 | Index vectoriel   | ChromaDB          | Recherche sémantique                                  |
 | Runtime IA        | Ollama            | Inférence des modèles locaux                          |
 | MLOps             | MLflow            | Suivi et évaluation des expérimentations              |
 
-Ces technologies constituent la cible initiale. Leur version et leur configuration seront fixées au moment de l'implémentation.
+**Décision de stockage du 10 novembre 2026 (ADR-005) : PostgreSQL est retenu comme moteur définitif des futurs domaines métier relationnels.** MongoDB est conservé pour les métadonnées et le LLM. Les données métier actuellement dans MongoDB n'ont pas encore été migrées ; SQLite 3 est utilisé pour les métriques du Superviseur. ChromaDB et Ollama restent des objectifs ultérieurs.\n\nCes technologies constituent la cible initiale. Leur version et leur configuration seront fixées au moment de l'implémentation.
 
 ## 4. Architecture logique
 
@@ -145,3 +145,23 @@ Le diagramme représente la cible fonctionnelle. Les composants seront déployé
 - Versions des composants et compatibilité matérielle.
     
 - Modèle local à utiliser selon les capacités de la machine.
+## Architecture déployée : réseaux DMZ et interne (novembre 2026)
+
+En complément de la cible future représentée ci-dessus, le Compose
+actuel utilise exactement deux réseaux :
+
+- `dmz` : frontend Angular/Nginx et API Gateway Express ;
+- `internal` (`internal: true`) : API Gateway Express, Knowledge Service,
+  MongoDB et Supervisor.
+
+La Gateway est le seul service présent sur les deux réseaux. **Seule la
+Gateway publie son port sur localhost** : toutes les communications
+extérieures, y compris les ressources Angular, passent par elle.
+La Gateway reste responsable des
+contrôles d'accès avant relais, dans le candidat DOC-41 le Superviseur possède les collections d'identité MongoDB, assure RBAC et sessions et émet les JWT internes à portée limitée ; le KMS vérifie ces jetons et conserve les collections métier. Le Superviseur fournit aussi les sondes de santé, l'historique SQLite des métriques et la télémétrie GPU facultative, sans publier de port. La readiness Gateway agrège KMS et autorité d'identité active. Ce candidat est qualifié par CI #169, non encore fusionné dans chat.
+
+Les gardes d'adresses IP internes de KMS et Supervisor sont provisoires :
+la clé Gateway/Superviseur et les JWT HS256 Superviseur/KMS complètent déjà ces gardes dans DOC-41. La signature asymétrique, mTLS, rotation multiclés et audit centralisé restent des durcissements DOC-23. Voir [ADR-004](../decisions/ADR-004-superviseur-identite-securite.md).
+
+Voir [la topologie réseau et les flux](gateway-kms.md) et
+[le monitoring](../operations/monitoring.md).

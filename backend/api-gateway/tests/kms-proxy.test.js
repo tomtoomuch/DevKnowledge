@@ -17,7 +17,12 @@ beforeEach(async () => {
     });
     await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
     origin = `http://127.0.0.1:${server.address().port}`;
-    app = createApp({ kmsBaseUrl: origin, kmsTimeoutMs: 1000 });
+    // Existing relay-contract tests inject a verified principal; authentication has its own suite.
+    app = createApp({ kmsBaseUrl: origin, kmsTimeoutMs: 1000, sessionLookup: async () => ({
+        user_id: "test-id", username: "test", roles: ["ADMIN"],
+        permissions: ["knowledge.read", "knowledge.create", "knowledge.update",
+            "knowledge.delete", "users.manage"],
+    }) });
 });
 afterEach(async () => {
     server.closeAllConnections();
@@ -132,7 +137,11 @@ test("unavailable KMS returns 502 without connection details; liveness still wor
 
 test("a hanging KMS times out with no retry of a write", async () => {
     respond = () => {}; // Leave headers pending until the proxy destroys the request.
-    const fastApp = createApp({ kmsBaseUrl: origin, kmsTimeoutMs: 50 });
+    const fastApp = createApp({ kmsBaseUrl: origin, kmsTimeoutMs: 50, sessionLookup: async () => ({
+        user_id: "test-id", username: "test", roles: ["ADMIN"],
+        permissions: ["knowledge.read", "knowledge.create", "knowledge.update",
+            "knowledge.delete", "users.manage"],
+    }) });
     const response = await request(fastApp).post("/api/v1/knowledges").send({ title: "test" }).expect(504);
     expect(response.body).toEqual({ detail: "KMS request timed out" });
     expect(received).toHaveLength(1);
@@ -170,7 +179,11 @@ test("a stalled response body is interrupted at the absolute deadline", async ()
         res.writeHead(200, { "content-type": "application/json" });
         res.write('{"partial":');
     };
-    const fastApp = createApp({ kmsBaseUrl: origin, kmsTimeoutMs: 50 });
+    const fastApp = createApp({ kmsBaseUrl: origin, kmsTimeoutMs: 50, sessionLookup: async () => ({
+        user_id: "test-id", username: "test", roles: ["ADMIN"],
+        permissions: ["knowledge.read", "knowledge.create", "knowledge.update",
+            "knowledge.delete", "users.manage"],
+    }) });
     await expect(request(fastApp).get("/api/v1/knowledges")).rejects.toThrow();
 });
 
@@ -298,4 +311,24 @@ test("monitoring is a read-only same-origin Gateway route with scoped authentica
     expect(received[0].headers.cookie).toBe("dk_session=" + session);
     await request(app).post("/api/v1/monitoring/services").send({}).expect(404);
     expect(received).toHaveLength(1);
+});
+
+
+test("relays only permitted graph routes and preserves conditional revision headers", async () => {
+    respond = (req, res) => res.writeHead(200, {"content-type": "application/json"})
+        .end(JSON.stringify({ url: req.url, method: req.method, ifMatch: req.headers["if-match"] }));
+    await request(app).get("/api/v1/relation-types").expect(200);
+    await request(app).get("/api/v1/knowledge-relations?knowledge_id=abc").expect(200);
+    const body = { origin_knowledge_id: "a", target_knowledge_id: "b", relation_type_id: "c" };
+    await request(app).post("/api/v1/knowledge-relations").send(body).expect(200);
+    expect(JSON.parse(received[2].body)).toEqual(body);
+    await request(app).get("/api/v1/knowledge-relations/abc-123").expect(200);
+    await request(app).patch("/api/v1/knowledge-relations/abc-123")
+        .set("If-Match", '"2"').send({ relation_notes: "updated" }).expect(200);
+    expect(received[4].headers["if-match"]).toBe('"2"');
+    await request(app).delete("/api/v1/knowledge-relations/abc-123")
+        .set("If-Match", '"2"').expect(200);
+    await request(app).post("/api/v1/relation-types").send({ code: "FAKE" }).expect(404);
+    await request(app).put("/api/v1/knowledge-relations/abc-123").send({}).expect(404);
+    expect(received).toHaveLength(6);
 });
