@@ -1,7 +1,7 @@
 ---
 title: "ADR-004 — Superviseur : autorité d’identité, RBAC et confiance interservices"
 date: "2026-11-10"
-status: "Proposé — migration sur feature/supervisor-identity"
+status: "Circuit implémenté et qualifié localement — bascule existante à réaliser"
 tags: [architecture, adr, identite, sécurité, rbacs, superviseur]
 ---
 
@@ -78,16 +78,14 @@ secret devient nécessaire, le traiter séparément avec
 
 La phase de transition ajoute :
 - `backend/supervisor/src/service-tokens.js` : fonction
-  d'émission **non exposée en HTTP** et nécessitant un
+  d'émission interne après introspection et nécessitant un
   `Principal` déjà vérifié par le Superviseur ; un token
   donne exactement **une** permission métier `knowledge.*`;
 - `app/auth/service_tokens.py` dans le KMS : vérification de
   l'algorithme HS256, du secret, de la signature, de `iss`,
   `aud=api-kms`, `sub` UUID, `scope`, `iat`, `exp`
   (durée maximale de 60 secondes) et `jti` ;
-- `KMS_SERVICE_TOKEN_MODE=required` : **mode préparé, non
-  activé** dans Compose avant le basculement des sessions
-  et du routage depuis le Gateway. Dans ce mode, les cookies
+- `KMS_SERVICE_TOKEN_MODE=required` : mode imposé dans le Compose normal actualisé, avec routage Gateway/Superviseur actif et routes d’identité KMS retirées. Dans ce mode, les cookies
   navigateur et les en-têtes non signés ne constituent plus
   une preuve d'identité.
 
@@ -100,12 +98,7 @@ distribution sécurisée de cette clé et sa rotation restent une
 étape de déploiement avant l'activation du mode obligatoire.
 Les tests utilisent une clé fixe **uniquement pour la recette**.
 
-L'implémentation présente des primitives de signature et de vérification,
-**pas encore un circuit d'authentification complet**. Le Superviseur
-doit d'abord reprendre le stockage des sessions, vérifier le RBAC,
-authentifier le Gateway comme service, puis émettre les tokens après
-introspection. Le KMS ne doit pas passer en mode obligatoire avant cette
-migration complète.
+Le circuit complet est implémenté et qualifié localement au 24 novembre 2026. Le rapport du 24 novembre atteste une activation locale ultérieure sur une révision antérieure. La baseline consolidée du 29 novembre est qualifiée en CI, mais son activation réelle n'est pas attestée. La [procédure de migration](../operations/identity-migration.md) décrit le provisionnement, les sauvegardes/restaurations vérifiées, le retour arrière et la rotation coordonnée.
 
 **Limite explicitement acceptée pour la phase locale de transition :**
 le vérificateur KMS possède la même clé HMAC que l'émetteur Superviseur,
@@ -139,6 +132,16 @@ Ne pas recréer d'admin automatiquement sur une base non identifiée
 et ne pas supprimer les volumes. Tester sauvegarde, rétablissement,
 redémarrage Compose, session existante, rôles historiques et KMS
 en mode jeton obligatoire avant fusion.
+
+## Complément décisionnel DOC-41 (29 novembre 2026)
+
+- D036 : les grants intégrés ne sont créés que pour un rôle neuf, avec marqueur durable de provisionnement. Une initialisation incomplète marquée bloque le démarrage ; aucune réattribution implicite de droits historiques.
+- D037 : mutations avec révision et marqueur durable, réconciliation idempotente sous mutex persistant, synchronisation différentielle, refus du compte pending. Aucun vol de mutex ni mode dégradé lorsque l'initialisation échoue.
+- Dernier ADMIN : protection d'un compte effectivement habilité, actif, non pending, révision et hash valides structurellement ; ne garantit pas que le mot de passe est connu.
+- Readiness native : Gateway agrège KMS et Superviseur en mode actif, sans cookies. Les huit lectures d'identité attestent l'accès en lecture seulement, pas les writes ni la cohérence métier. Voir [contrat](../architecture/gateway-kms.md) et [runbook](../operations/identity-migration.md).
+- R-CONV-01 : budgets DNS/HTTP non exhaustivement qualifiés ; aucun changement de garde ou timeout décidé. Les gardes IP/DNS ne sont pas une identité cryptographique.
+- DOC-23 : conserver le risque de forge en cas de compromission du secret HS256, la fenêtre résiduelle des JWT déjà émis (60 s maximum), la rotation coordonnée sans kid, TLS/mTLS, audit centralisé, limitation en mémoire des connexions et retrait contrôlé du compte historique large. DOC-22 : revue des frontières et du couplage DNS. DOC-43 : cohérence interbases, distincte de DOC-41.
+- Aucun GO d'activation réelle ou de promotion de branche ne découle de la seule CI. Voir [preuves de convergence](../iterations/doc-41-producer-convergence.md).
 
 ## Découpage de migration
 

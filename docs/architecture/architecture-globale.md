@@ -158,13 +158,10 @@ La Gateway est le seul service présent sur les deux réseaux. **Seule la
 Gateway publie son port sur localhost** : toutes les communications
 extérieures, y compris les ressources Angular, passent par elle.
 La Gateway reste responsable des
-contrôles d'accès avant relais, le KMS maintient le stockage interne de
-l'identité et le RBAC de défense en profondeur. Le Supervisor fournit des
-sondes de santé et la télémétrie GPU facultative, sans publier de port.
+contrôles d'accès avant relais, dans le candidat DOC-41 le Superviseur possède les collections d'identité MongoDB, assure RBAC et sessions et émet les JWT internes à portée limitée ; le KMS vérifie ces jetons et conserve les collections métier. Le Superviseur fournit aussi les sondes de santé, l'historique SQLite des métriques et la télémétrie GPU facultative, sans publier de port. La readiness Gateway agrège KMS et autorité d'identité active. Ce candidat est qualifié par CI #169, non encore fusionné dans chat.
 
 Les gardes d'adresses IP internes de KMS et Supervisor sont provisoires :
-l'identification cryptographique des pairs (jetons interservices ou mTLS)
-sera définie dans une itération de sécurité ultérieure.
+la clé Gateway/Superviseur et les JWT HS256 Superviseur/KMS complètent déjà ces gardes dans DOC-41. La signature asymétrique, mTLS, rotation multiclés et audit centralisé restent des durcissements DOC-23. Voir [ADR-004](../decisions/ADR-004-superviseur-identite-securite.md).
 
 Voir [la topologie réseau et les flux](gateway-kms.md) et
 [le monitoring](../operations/monitoring.md).

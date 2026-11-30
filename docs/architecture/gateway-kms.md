@@ -1,4 +1,4 @@
-# Communication obligatoire : Angular → Gateway → KMS
+# Communication obligatoire : Angular → Gateway → Superviseur / KMS
 
 ## Contrat des flux — Gateway point d'entrée unique
 
@@ -10,20 +10,24 @@ est l'unique port publié localement, sous
 ```text
 Navigateur --HTTP localhost:4200/4201--> Gateway Express
                                              |
-                         +-------------------+------------------+
-                         | dmz                                  | internal
-                         v                                      v
-                   Angular/Nginx                             KMS FastAPI
-                  (HTML, JS, CSS)                              |
-                   aucun port                          MongoDB + Supervisor
-                    publié                         (aucun port publié)
+                    +------------------------+-----------------------+
+                    | dmz                    | internal              | internal
+                    v                        v                       v
+              Angular/Nginx             Superviseur               KMS FastAPI
+              (HTML, JS, CSS)        (identité, sessions,       (métier, vérification
+                                     émission des JWT)          des JWT internes)
+                                             |                       |
+                                             +------ MongoDB --------+
+                                              comptes distincts
+
+Seule la Gateway publie un port hôte.
 ```
 
 Les ressources du frontend passent par un reverse-proxy **GET/HEAD**
 dans Express vers `http://frontend:80` sur `dmz`. Aucun cookie
 de session ni jeton utilisateur n'est transmis à Nginx. Les URL
 `/api/v1/*` sont prises en charge par la Gateway elle-même puis
-relayées au KMS sur `internal` après authentification et contrôle RBAC.
+relayées au Superviseur pour l'identité et les comptes, ou au KMS avec un jeton interne pour le métier, sur `internal` après authentification et contrôle RBAC.
 Les chemins inconnus sous `/api/` ou `/health/` retournent 404
 sans tomber dans la page Angular.
 
@@ -46,20 +50,15 @@ Ces contrôles d'origine utilisent les adresses IP obtenues par le DNS
 interne Docker. Uvicorn ignore les en-têtes proxy entrants pour déterminer
 l'adresse du pair : ils ne prouvent **pas** l'identité cryptographique
 du service appelant et ne protègent pas contre un conteneur compromis
-ayant des privilèges réseau élevés. Le déploiement futur introduira un
-mécanisme d'authentification service-à-service avec renouvellement
-des secrets et vérification de chaque appel. Les gardes échouent de
+ayant des privilèges réseau élevés. Le circuit d'identité utilise également une clé partagée Gateway/Superviseur et des jetons HS256 émis par le Superviseur pour le KMS. Les gardes échouent de
 façon sécurisée si la résolution DNS interne échoue.
 
 ## Authentification et autorisation
 
 La Gateway porte la responsabilité du contrôle d'accès HTTP externe :
 vérification du cookie de session opaque `dk_session`, interrogation
-du référentiel d'identité interne du KMS et vérification des permissions
-avant tout relais API. Les identifiants et sessions persistent encore
-dans le KMS/MongoDB ; le KMS effectue à son tour le contrôle RBAC
-comme défense en profondeur. La création du premier administrateur
-se fait uniquement par CLI, jamais par une route publique.
+du référentiel d'identité du Superviseur et vérification des permissions
+avant tout relais métier. Les identifiants et sessions persistent dans MongoDB sous l'autorité du Superviseur. Le KMS vérifie la signature, l'audience, l'expiration et la permission du jeton interne. Les routes d'identité KMS sont absentes en mode obligatoire. La création du premier administrateur se fait par `scripts/bootstrap_supervisor.py`, jamais par une route publique. Voir [la migration identité](../operations/identity-migration.md).
 
 Voir [le guide Authentification et ports](../operations/auth-gateway.md).
 
@@ -73,18 +72,29 @@ et les contrôles d'accès requis. La Gateway ne relaie pas les routes
 arbitraires du KMS et refuse de servir l'application Angular
 pour les routes API inexistantes.
 
-Seuls les en-têtes autorisés transitent ; le cookie de session `dk_session`
-est le seul cookie transmis, jamais les autres cookies, le jeton bearer
-ou des identités déclarées par le navigateur. Taille du corps plafonnée
+Seuls les en-têtes autorisés transitent ; le cookie de session `dk_session` est envoyé uniquement au Superviseur. Le KMS reçoit le jeton interne émis pour la requête, jamais le cookie, le bearer navigateur ou des identités déclarées par le navigateur. Taille du corps métier plafonnée
 à 1 Mio ; délais, réponses de panne et validation suivent le contrat
 du relais Node existant. Les requêtes de connexion sont ralenties et
 les écritures cross-origin refusées.
 
-`GET /health` vérifie la Gateway ; `GET /health/ready` demande la
-readiness du KMS ; `GET /health/frontend` sonde Nginx depuis la Gateway
-à travers la DMZ. Ces sondes techniques ne contiennent pas de secrets.
+`GET /health` est une liveness indépendante ; `GET /health/frontend` sonde Nginx via la DMZ. En mode `supervisor`, `GET /health/ready` agrège en parallèle les deux dépendances ci-dessous. Le mode legacy conserve la sonde KMS historique. Les réponses publiques ne contiennent aucun secret.
 La surveillance agrégée se consulte, après authentification, par
 `GET /api/v1/monitoring/services`.
+
+## Contrat natif de readiness (DOC-41)
+
+| Sonde interne | Succès requis |
+| --- | --- |
+| KMS `GET /health/ready` | 200, JSON status=ok, service=api-kms, dependency=mongodb |
+| Superviseur `GET /internal/v1/health/ready` | 200, JSON status=ok, service=supervisor, mode=active, dependency=mongodb |
+
+La seconde exige le pair Gateway autorisé et `x-service-key` valide (comparaison constante). Mauvais pair/méthode/URL : 404 ; clé invalide : 401 ; mode shadow ou échec de lecture : 503 ; disabled : handler absent. Aucun cookie, JWT, mot de passe ou en-tête client n'est relayé. Huit lectures parallèles `findOne` avec projection _id et timeoutMS 2500 : sessions, users, user_roles, roles, role_permissions, permissions, auth_bootstrap, identity_admin_mutex. Un résultat vide est acceptable ; les sondes simultanées sont mutualisées. Aucun write, bootstrap, réparation, réconciliation ou déverrouillage.
+
+Gateway impose le statut 200, le type JSON et les champs attendus, limite chaque corps à 2048 octets, refuse les redirections, borne les requêtes (4000 ms par défaut) et répond avec Cache-Control: no-store. Succès : `{"status":"ok","service":"api-gateway","dependencies":{"kms":"ok","supervisor":"ok"}}`. Échec d'une dépendance : HTTP 503 `{"status":"error","service":"api-gateway"}`. Les réponses ne divulguent pas la cause interne.
+
+La readiness ne certifie ni les écritures, ni le schéma, ni l'intégrité de tous les documents/grants, ni l'absence de marqueur métier. D036/D037 bloquent l'initialisation avant écoute HTTP si la reprise échoue ; en exploitation, un compte pending est refusé indépendamment de la readiness globale. Compose peut bloquer le démarrage du Gateway ; s'il tourne déjà, l'accès protégé échoue sans fallback. Voir [récupération](../operations/identity-migration.md).
+
+Les gardes DNS restent fail-closed. Le KMS autorise ses sondes loopback indépendamment de la résolution des pairs ; une sonde distante peut échouer si le Superviseur n'est plus résolu. Les délais DNS KMS sont de 1 s par nom ; le garde Superviseur ne définit pas lui-même un délai DNS explicite. Le budget de sonde Gateway de 4 s et celui du healthcheck HTTP de 4 s peuvent se chevaucher (R-CONV-01, injection de latence non qualifiée). Ne pas assimiler les tests de panne à une preuve exhaustive de latence.
 
 ## Vérification
 
@@ -101,6 +111,7 @@ Pour inspecter un service de manière autorisée, employer
 ses ports. L'ancienne superposition `compose.debug.yaml` de
 publication du KMS a été retirée.
 
-La CI vérifie la topologie, la propagation HTTP par la Gateway, les
-refus d'accès et les scénarios de reprise. La validation des identités
-interservices cryptographiques est prévue pour une itération ultérieure.
+La CI est configurée pour vérifier la topologie, la propagation HTTP par la
+Gateway, les refus d'accès, les jetons interservices et les scénarios de reprise.
+La signature asymétrique et la rotation à clés multiples restent un lot de
+durcissement distinct de la migration qualifiée localement.

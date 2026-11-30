@@ -1,7 +1,8 @@
 "use strict";
 
 // Temporary source-address allowlist on the internal Compose network.
-// Not a cryptographic service identity: to be replaced by signed service credentials.
+// Not a cryptographic service identity: identity routes additionally require the
+// Gateway service key. Monitoring routes retain their existing peer policy.
 const dns = require("node:dns").promises;
 
 function normalizeAddress(value) {

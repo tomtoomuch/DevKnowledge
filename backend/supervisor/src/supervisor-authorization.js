@@ -40,9 +40,10 @@ function readJson(req) {
 }
 
 /**
- * A narrow internal endpoint intended to be bound to the Supervisor's own
- * MongoDB-backed session introspector. Until that dependency exists, do not
- * enable the endpoint in Compose or production.
+ * Narrow internal endpoint backed by MongoDB session introspection.
+ * The nominal Compose starts Supervisor in active mode and mounts this
+ * endpoint. Shadow mode mounts only this introspection route, without
+ * transferring ownership of accounts or browser sessions.
  *
  * @param {Object} options
  * @param {(cookie: string) => Promise<Object|null>} options.lookupSession
@@ -81,12 +82,13 @@ function createAuthorizationHandler({ gatewayKey, kmsKey, lookupSession }) {
     }
     if (!input || typeof input !== "object" || Array.isArray(input) ||
         Object.keys(input).sort().join(",") !== "permission,session_cookie" ||
-        !COOKIE.test(input.session_cookie || "") || !PERMISSIONS.has(input.permission)) {
+        typeof input.session_cookie !== "string" || !COOKIE.test(input.session_cookie) || !PERMISSIONS.has(input.permission)) {
       return res.writeHead(422).end(JSON.stringify({ detail: "Invalid authorization request" }));
     }
 
     try {
       const principal = await lookupSession(input.session_cookie);
+      if (!principal) return res.writeHead(401).end(JSON.stringify({ detail: "Authentication required" }));
       if (!principal || !UUID.test(principal.user_id || "") ||
           !Array.isArray(principal.permissions) ||
           !principal.permissions.includes(input.permission)) {

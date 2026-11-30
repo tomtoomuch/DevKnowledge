@@ -26,8 +26,7 @@ applicatives sur des destinations fixes et uniquement internes :
   réalise le ping avec le client MongoDB existant du KMS ;
 - Supervisor : succès de l'assemblage de sa propre réponse.
 
-Le collecteur n'utilise ni identifiant MongoDB, ni socket Docker, ni
-port publié sur l'hôte. Son endpoint `GET /snapshot` est interne
+La fonction de collecte n'utilise pas directement MongoDB pour ses sondes ; le même processus Superviseur possède désormais un compte MongoDB restreint aux collections d'identité. Aucun socket Docker ni port hôte n'est exposé par le Superviseur. Son endpoint `GET /snapshot` est interne
 (`supervisor:9109`), avec un JSON limité et validé par le KMS, sans
 transmission des URL privées, exceptions et autres secrets au navigateur.
 La disponibilité MongoDB est `unknown` lorsque le KMS n'est pas
@@ -37,7 +36,7 @@ Le tableau de bord affiche les cinq services (frontend, Gateway, KMS,
 MongoDB, supervisor), ainsi que les métriques NVIDIA si elles sont activées.
 Les vérifications ont lieu à l'ouverture de l'onglet, toutes les
 30 secondes tant qu'il est visible, et lors de l'actualisation manuelle.
-Aucun historique n'est conservé à ce stade.
+Les snapshots de santé/GPU sont conservés dans le magasin SQLite dédié ; voir [métriques SQLite](metrics-sqlite.md). Ce stockage ne constitue pas un audit de sécurité centralisé.
 
 ## GPU facultatif
 
@@ -73,8 +72,8 @@ cd ../knowledge-service && python -m pytest tests/test_supervisor_client.py test
 ```
 
 Sur le poste, vérifier `docker compose ps` (cinq services avec le
-supervisor, sans port Gateway publié), puis ouvrir le frontend sur
-`http://127.0.0.1:4201`. Après connexion, l'onglet Réseau du
+supervisor, seul le Gateway publie un port loopback), puis ouvrir le frontend sur
+`http://127.0.0.1:4200` par défaut, ou 4201 pour l'instance GPU configurée ci-dessus. Après connexion, l'onglet Réseau du
 navigateur doit montrer `GET /api/v1/monitoring/services` en 200,
 avec `services` et `gpu.status`. La Gateway doit refuser 401 en
 absence de cookie ; elle ne donne jamais accès direct au supervisor.
@@ -103,5 +102,4 @@ Le Compose définit `dmz` (frontend + Gateway) et `internal`
 Le Supervisor ne consulte pas Nginx directement, puisque les deux services
 ne partagent aucun réseau. Le contrôle des pairs à l'intérieur d'un réseau
 est provisoirement fondé sur leurs adresses IP internes et le DNS Docker.
-Les jetons d'identité entre microservices seront traités séparément ;
-ils ne sont pas encore en place.
+Le circuit actif utilise la clé de service Gateway/Superviseur et les JWT HS256 émis pour KMS. La collecte de métriques est distincte de l'autorité d'identité et de sa readiness native. Voir [contrat des sondes](../architecture/gateway-kms.md). Une liveness positive ne garantit pas une readiness positive ; une indisponibilité du Superviseur peut aussi empêcher l'accès authentifié au tableau de bord. Le diagnostic local par Compose reste disponible sans exposer de port interne.
