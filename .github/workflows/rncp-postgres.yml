@@ -24,6 +24,12 @@ jobs:
           MONGODB_DATABASE: devknowledge_test
           MONGODB_APP_USERNAME: test_app
           MONGODB_APP_PASSWORD: isolated_ci_dummy
+          SUPERVISOR_GATEWAY_KEY: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          SUPERVISOR_KMS_TOKEN_KEY: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          MONGODB_KMS_USERNAME: "stabilization_business"
+          MONGODB_KMS_PASSWORD: "stabilization_business_test_only"
+          MONGODB_SUPERVISOR_USERNAME: "stabilization_identity"
+          MONGODB_SUPERVISOR_PASSWORD: "stabilization_identity_test_only"
           MONGODB_AUTH_SOURCE: devknowledge_test
           MONGO_INITDB_ROOT_USERNAME: root_ci
           MONGO_INITDB_ROOT_PASSWORD: isolated_ci_dummy
