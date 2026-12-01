@@ -4,6 +4,7 @@
 !.env.example
 *.pem
 *.key
+*.session
 
 # Node.js / Angular
 node_modules/

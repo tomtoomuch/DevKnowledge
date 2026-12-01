@@ -14,6 +14,13 @@ export const KNOWLEDGE_TYPES = [
 export type KnowledgeType = (typeof KNOWLEDGE_TYPES)[number]['code'];
 export type KnowledgeStatus = 'DRAFT' | 'VALIDATED' | 'ARCHIVED';
 
+export interface KnowledgeSource { title: string; reference: string; locator: string; }
+export interface KnowledgeRevision { knowledge_id: string; revision: number; sha256: string; snapshot: Knowledge; }
+export interface RevisionPage {
+  items: { revision: number; title: string; updated_at: string; sha256: string }[];
+  total: number; skip: number; limit: number;
+}
+
 export interface KnowledgeWrite {
   knowledge_type: KnowledgeType;
   title: string;
@@ -30,6 +37,7 @@ export interface KnowledgeWrite {
   technology_version_ids?: string[];
   /** Optional for historical generic knowledge; filled for specialized records. */
   details?: KnowledgeDetails | null;
+  sources?: KnowledgeSource[];
 }
 
 export interface Knowledge extends KnowledgeWrite {

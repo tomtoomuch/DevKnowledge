@@ -1,74 +1,47 @@
 ---
 title: "DevKnowledge — Feuille de route"
-updated: "2026-11-29"
-status: "Consolidation et migration identité"
-tags: [devknowledge, roadmap, stabilisation]
+updated: "2026-12-01"
+status: "Fondation connaissances et MCP ; qualification Ollama"
+tags: [devknowledge, roadmap, mcp, rag]
 ---
 
 # Feuille de route DevKnowledge
 
-## Périmètre et preuves
+## Base intégrée et candidat
 
-Cette photographie décrit le code intégré dans `chat` au commit `a26ba97` du 13 novembre 2026, puis la reprise de la PR #21 et l'achèvement du circuit d'identité le 24 novembre. Le candidat `codex/doc-41-identity-migration` est proposé à la revue vers `chat` ; sa baseline consolidée `9aa7ec0` a passé [CI #169](https://github.com/tomtoomuch/DevKnowledge/actions/runs/46285088930). P3.2 terminée, P3.3 en consolidation ; voir [[iterations/doc-41-producer-convergence]]. `dev` et `main` ne contiennent pas tous ces lots.
+La migration identité DOC-41 est intégrée par la PR #22. `chat` `337d0c0` et `dev` `429990d` portent le même arbre après la PR #28 ; le tag `recette-2026-11-30` désigne la baseline promue. CI #179 a réussi ses six jobs. `main` reste distinct. Une fusion, une activation locale et une qualification de nouveau code sont trois faits séparés.
 
-[La CI de `a26ba97`](https://github.com/tomtoomuch/DevKnowledge/actions/runs/43402738352) a réussi ses six jobs : frontend, Gateway, Superviseur, KMS Windows/Linux et Docker. Le job Docker couvre bootstrap MongoDB, intégration, redémarrage, panne/reprise et exécution hors ligne avec images préparées. Cette preuve ne constitue ni une recette manuelle actuelle ni une qualification des modifications ultérieures.
-
-## Principes
-
-- Fonctionnement local et hors ligne après préparation des images et dépendances.
-- Gateway Express comme unique point d'entrée, y compris pour Angular/Nginx ; services et bases internes.
-- PostgreSQL retenu pour le métier relationnel, MongoDB pour les métadonnées et futurs usages IA, SQLite pour les métriques : [[decisions/ADR-005-strategie-stockage]]. Les connaissances et comptes actuels restent dans MongoDB.
-- Préservation des données et volumes existants ; qualifications sur projets jetables distincts.
-- Séparation entre code implémenté, mode activé, preuve de test et décision de promotion.
+Le candidat `codex/knowledge-mcp-foundation` ajoute sources déclaratives, snapshots versionnés, interface de consultation et MCP stdio. Il est qualifié sur données jetables ; aucune migration de l'installation réelle n'a été effectuée dans ce lot. [[iterations/knowledge-mcp-foundation-2026-12-01|Résultats et limites]].
 
 ## État des domaines
 
-| Domaine | Implémentation (chat ou candidat DOC-41 explicitement indiqué) | Reste à traiter |
+| Domaine | Acquis | Prochaine limite utile à lever |
 | --- | --- | --- |
-| Socle | Angular/Nginx, Express, FastAPI, MongoDB, Superviseur ; cinq services Compose | Verrouillage des dépendances frontend/Superviseur et des images système |
-| Stabilisation | Bootstrap, readiness, panne/reprise, sauvegarde/restauration MongoDB, ETag/If-Match, CI et offline préparé | Revue de sortie et recette de la révision candidate ; build complet hors ligne |
-| Connaissances | CRUD, huit spécialisations, recherche textuelle, filtres, favoris et pagination | Sources, pièces jointes, historique versionné ; recherche indexée sur gros corpus |
-| Classification | Tags, technologies et versions, API/UI et associations atomiques (PR #9/#10) | Administration des catalogues immuables et navigation avancée |
-| Relations | Cinq types, relations dirigées/symétriques, unicité, API/UI et révisions (PR #11) | Politique de traitement des liens vers les fiches supprimées et administration des types |
-| Identité locale | Sessions opaques, RBAC et CRUD complet des comptes, désormais portés par Superviseur dans le candidat DOC-41 | Revue/fusion de la PR #22 ; récupération locale du mot de passe disponible |
-| Superviseur | Métriques SQLite, login/logout, CRUD comptes, routage Gateway, jetons obligatoires et droits MongoDB limités ; readiness native et reprise W1/W2 qualifiées dans le candidat DOC-41 | Rotation à clés multiples, signature asymétrique et audits centralisés |
-| PostgreSQL/RNCP | Dix tables métier, migrations et API optionnelle protégée (PR #19) | Cohérence MongoDB/SQL, sauvegarde multi-moteurs, intégration complète et UI ; contenu officiel RNCP |
-| IA/RAG | Recherche textuelle littérale existante | Chunking, embeddings, index sémantique, Ollama, citations et évaluation |
-| MCP/MLOps | Non implémentés | Outils autorisés, évaluations et suivi MLflow |
+| Socle | Angular/Nginx, Gateway Express, KMS FastAPI, MongoDB, Superviseur ; cinq services | Dépendances/images reproductibles et recette du candidat exact |
+| Exploitation | Readiness, panne/reprise, sauvegarde/restauration isolée, fonctionnement après préparation hors ligne | Build entièrement hors ligne ; automatiser une preuve répétable par révision |
+| Identité | Sessions/RBAC sous Superviseur, jetons internes obligatoires, rôles MongoDB distincts | Durcissement DOC-23 : rotation à plusieurs clés et audit centralisé |
+| Connaissances | CRUD, huit types, tags/technologies, favoris, relations, If-Match | Sources/historique dans le candidat ; pièces jointes et attribution de chaque éditeur ultérieures |
+| Recherche | Recherche littérale avant pagination | DOC-29 : découpage, embeddings et index reconstructible lié aux versions |
+| MCP | Candidat local stdio : recherche, lecture citée, relations ; session utilisateur révocable | DOC-31 : intégration du client utilisateur après migration et recette ; distant hors périmètre |
+| Ollama/RAG | Corpus synthétique et sonde locale disponibles | DOC-30 : choix d'un modèle donnant une réponse finale valide, puis orchestration et citations |
+| Évaluation | 12 documents, 24 questions synthétiques ; protocole MCP réel | DOC-32 : corpus métier approuvé, qualité factuelle, abstention et latence de bout en bout |
+| RNCP/PostgreSQL | Fondation optionnelle et dix tables métier | PR #23 à reprendre ; DOC-43 bloque l'activation réelle à cause des références interbases |
 
-Le MLD v0.2 contient **56 tables logiques candidates** ; ce nombre n'est pas celui des tables physiques déployées. Les détails spécialisés et associations de classification actuels sont embarqués dans les documents MongoDB pour garantir les écritures atomiques.
+## Ordre prioritaire
 
-## Jalon actif : migration identité et consolidation
+1. **Rendre les réponses vérifiables** : terminer la revue du candidat sources/historique/MCP (DOC-27 partiel, DOC-31 premier lot), vérifier les droits d'historique sur restauration puis connecter le client stdio au corpus partagé. Critère : lecture d'une version exacte et refus après révocation/suppression.
+2. **Rendre la recherche pertinente** : DOC-29. Découper par document/révision, conserver les sources et positions, versionner le modèle d'embedding et son digest, reconstruire l'index depuis MongoDB, invalider les entrées modifiées/supprimées. Comparer aux résultats littéraux sur les mêmes questions ; ne pas masquer les échecs par la génération.
+3. **Qualifier puis intégrer Ollama** : DOC-30. Choisir un modèle installé compatible avec la VRAM et le contrat de réponse ; mesurer sortie finale, citations, abstention, latence à froid/à chaud et concurrence bornée. Ajouter ensuite le chemin recherche autorisée → contexte borné → génération. Le serveur MCP seul ne réalise pas cette orchestration.
+4. **Transformer la démonstration en service exploitable** : DOC-32 et opérations. Recettes de panne/timeout/annulation, diagnostic sans contenu sensible, versions figées, restauration/reconstruction, seuils qualité/latence et parcours utilisateur manuel. MLflow n'est pas une condition du premier usage ; les rapports JSON versionnés suffisent pour commencer.
 
-L'[issue #16](https://github.com/tomtoomuch/DevKnowledge/issues/16) est implémentée dans le checkout local : le Compose normal impose l'autorité Superviseur et les jetons obligatoires côté KMS. Les routes d'identité KMS sont retirées dans ce mode ; aucune session navigateur n'est relayée au KMS. Les identifiants et sessions historiques restent compatibles.
+Le défaut de latence ciblée suivi par DOC-44/PR #27 reste un durcissement distinct, décrit comme non bloquant pour cette baseline. RNCP n'est pas un préalable au premier usage MCP et reste optionnel tant que DOC-43 n'est pas résolu. Ni fermeture de tickets, ni fusion, ni activation ne sont déduites d'un seul test local.
 
-La PR #21 est reprise dans DOC-40 ; le lot suivant termine le CRUD, le routage et l'exploitation. Les tests couvrent les droits MongoDB distincts, la concurrence, la révocation, les pannes, le redémarrage et le retour de l'application sur une sauvegarde restaurée, sans téléchargements. Voir [[operations/identity-migration]] pour les preuves, commandes et limites. La PR #22 reste ouverte. CI #151 est verte sur 94789e5 (historique) ; CI #168 puis #169 attestent la convergence et sa réintégration (6/6 jobs, INT-01–12). L'installation locale a été basculée après sauvegarde/restauration vérifiée : cinq services sains et 14 collections d'origine conservées à l'identique. Cette activation historique n'atteste pas l'activation réelle de la baseline consolidée. La revue/fusion reste ouverte.
+## Principes conservés
 
-L'ADR-003 reste le contrat de données historique. L'ADR-004 décrit désormais un circuit local implémenté ; la signature asymétrique, la rotation `kid` sans interruption et l'audit centralisé restent des lots de durcissement.
+- Gateway unique point d'entrée HTTP ; MCP local réutilise la même authentification.
+- Corpus partagé selon `knowledge.read`, sans promesse de cloisonnement par document.
+- MongoDB source de vérité ; un futur index vectoriel est dérivé et reconstructible.
+- Données et volumes existants préservés ; essais sur projets jetables distincts.
+- Le MLD v0.2 décrit 56 tables logiques candidates, pas 56 tables déployées.
 
-## Prochaines étapes
-
-1. Maintenir README, index et présente feuille de route en accord avec le code et le suivi [Linear DOC](https://linear.app/documentation-perso/team/DOC/all).
-2. Finaliser P3.3, P4 et P5, arbitrer R-CONV-01 (latence DNS non spécifiquement injectée), puis soumettre la fusion PR #22 à autorisation explicite. Activation de la baseline consolidée distincte ; DOC-23 reste ouvert pour le durcissement, DOC-43 bloque l'activation réelle RNCP.
-3. Requalifier le candidat RNCP PR #23 après intégration DOC-41 : préserver son ascendance, examiner le diff, exécuter les recettes isolées. Conserver le module optionnel dans l'installation existante.
-4. Préparer une promotion revue de `chat` vers `dev`, sur une révision précise avec CI complète et recette ; aucune fusion automatique vers `dev` ou `main`.
-5. Qualifier RNCP/PostgreSQL de bout en bout sur une pile isolée, notamment les références interbases, les interruptions et les sauvegardes cohérentes. Le Compose standard reste inchangé pendant cette préparation.
-6. Compléter sources et historique, puis construire RAG et MCP avec contrôle d'accès et évaluation.
-
-## Exploitation et limites
-
-- Sauvegardes MongoDB non chiffrées : [[operations/backup-restore]].
-- Offline validé après préparation ; images système par tags et build hors ligne non qualifié : [[operations/offline-runtime]].
-- Gateway : lockfile npm présent ; frontend et Superviseur : lockfiles à établir.
-- Métriques SQLite persistantes et sauvegarde dédiée : [[operations/metrics-sqlite]]. La centralisation des journaux et audits reste distincte.
-- Le runner Docker utilise Ubuntu 22.04 pour la compatibilité MongoDB ; suivre le correctif et le calendrier du runner.
-
-## Références
-
-- [[index]] : navigation documentaire.
-- [[iterations/revue-sortie-stabilisation-2026-11-09]] : preuves historiques et décisions de sortie au 9 novembre, à replacer dans leur contexte.
-- [[iterations/iteration-9-user-crud]] : comptes et garanties de concurrence.
-- [[iterations/issue-16-supervisor-shadow-mongodb]] : mode de lecture et provisionnement explicite.
-- [[iterations/issue-16-users-manage-contract]] : autorisation administrative sans token KMS.
-- [[iterations/postgres-rncp-api-2026-11-10]] : API optionnelle, preuves et limites.
-- [[decisions/ADR-003-identite-securite]], [[decisions/ADR-004-superviseur-identite-securite]], [[decisions/ADR-005-strategie-stockage]] : décisions et cible.
+Historique : [[iterations/doc-41-producer-convergence]], [[operations/identity-migration]], [[operations/offline-runtime]], [[operations/backup-restore]], [[decisions/ADR-005-strategie-stockage]].

@@ -1,7 +1,7 @@
 import { HttpClient, HttpParams, HttpResponse } from '@angular/common/http';
 import { Injectable, inject } from '@angular/core';
 import { Observable } from 'rxjs';
-import { Knowledge, KnowledgePage, KnowledgeQuery, KnowledgeWrite } from '../models/knowledge.model';
+import { Knowledge, KnowledgePage, KnowledgeQuery, KnowledgeWrite, KnowledgeRevision, RevisionPage } from '../models/knowledge.model';
 
 @Injectable({ providedIn: 'root' })
 export class KnowledgeApiService {
@@ -30,7 +30,7 @@ export class KnowledgeApiService {
     return this.http.post<Knowledge>(this.base, payload, { observe: 'response' });
   }
 
-  update(id: string, payload: KnowledgeWrite, etag: string): Observable<HttpResponse<Knowledge>> {
+  update(id: string, payload: Partial<KnowledgeWrite>, etag: string): Observable<HttpResponse<Knowledge>> {
     return this.http.patch<Knowledge>(this.resource(id), payload, {
       observe: 'response', headers: { 'If-Match': etag },
     });
@@ -43,5 +43,13 @@ export class KnowledgeApiService {
   private resource(id: string): string {
     // ID comes from the KMS, never arbitrary path segments.
     return this.base + '/' + encodeURIComponent(id);
+  }
+
+  revisions(id: string, skip = 0): Observable<RevisionPage> {
+    return this.http.get<RevisionPage>(this.resource(id) + '/revisions', { params: { skip, limit: 10 } });
+  }
+
+  revision(id: string, revision: number): Observable<KnowledgeRevision> {
+    return this.http.get<KnowledgeRevision>(this.resource(id) + '/revisions/' + revision);
   }
 }

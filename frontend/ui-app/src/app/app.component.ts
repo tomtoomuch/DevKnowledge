@@ -20,6 +20,7 @@ import { AuthService, LocalIdentity } from './services/auth.service';
 import { UserAdminComponent } from './components/user-admin.component';
 import { MonitoringComponent } from './components/monitoring.component';
 import { KnowledgeRelationsComponent } from './components/knowledge-relations.component';
+import { KnowledgeSourcesComponent } from './components/knowledge-sources.component';
 
 type EditorMode = 'view' | 'create' | 'edit';
 const PAGE_SIZE = 20;
@@ -27,7 +28,7 @@ const PAGE_SIZE = 20;
 @Component({
   selector: 'app-root',
   standalone: true,
-  imports: [CommonModule, ReactiveFormsModule, UserAdminComponent, MonitoringComponent, KnowledgeRelationsComponent],
+  imports: [CommonModule, ReactiveFormsModule, UserAdminComponent, MonitoringComponent, KnowledgeRelationsComponent, KnowledgeSourcesComponent],
   templateUrl: './app.component.html',
   styleUrl: './app.component.css',
   changeDetection: ChangeDetectionStrategy.OnPush,

@@ -156,6 +156,7 @@ function createApp({
     // Monitoring is authenticated by KMS and always traverses the Gateway.
     // Monitoring authentication is enforced at the Gateway and again at KMS.
     app.get("/api/v1/monitoring/services", relay);
+    app.get(/^\/api\/v1\/knowledges\/[0-9a-fA-F-]{36}\/revisions(?:\/(?:0|[1-9][0-9]{0,18}))?\/?$/, relay);
     // Raw bytes preserve KMS validation (including malformed JSON -> 422).
     // Only the collection and one identifier segment can reach the fixed upstream.
     app.all(/^\/api\/v1\/knowledges(?:\/[a-zA-Z0-9-]+)?\/?$/,

@@ -20,6 +20,15 @@ Difficulty = Annotated[str, StringConstraints(strip_whitespace=True, min_length=
 Content = Annotated[str, StringConstraints(min_length=1)]
 
 
+class KnowledgeSource(BaseModel):
+    """User supplied attribution, never fetched or executed by the KMS."""
+
+    model_config = ConfigDict(extra="forbid")
+    title: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+    reference: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)]
+    locator: Annotated[str, StringConstraints(strip_whitespace=True, max_length=300)] = ""
+
+
 class KnowledgeCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -36,6 +45,7 @@ class KnowledgeCreate(BaseModel):
     technology_version_ids: list[UUID] = Field(default_factory=list, max_length=30)
     # No details is valid for pre-existing generic knowledge documents.
     details: dict[str, Any] | None = None
+    sources: list[KnowledgeSource] = Field(default_factory=list, max_length=16)
 
     @model_validator(mode="after")
     def validate_details_kind(self) -> "KnowledgeCreate":
@@ -76,13 +86,14 @@ class KnowledgeUpdate(BaseModel):
     technology_version_ids: Annotated[list[UUID], Field(max_length=30)] | SkipJsonSchema[None] = None
     # PATCH replaces the complete specialization. A null clears it.
     details: dict[str, Any] | None = None
+    sources: Annotated[list[KnowledgeSource], Field(max_length=16)] | SkipJsonSchema[None] = None
 
     @model_validator(mode="after")
     def validate_patch(self) -> "KnowledgeUpdate":
         if not self.model_fields_set:
             raise ValueError("At least one field is required")
         non_nullable = {"knowledge_type", "title", "content", "status", "is_favorite", "tag_ids",
-                        "technology_ids", "technology_version_ids"}
+                        "technology_ids", "technology_version_ids", "sources"}
         for name in self.model_fields_set & non_nullable:
             if getattr(self, name) is None:
                 raise ValueError(f"{name} must not be null")
@@ -111,3 +122,24 @@ class KnowledgePage(BaseModel):
     total: int = Field(ge=0)
     skip: int = Field(ge=0)
     limit: int = Field(ge=1, le=100)
+
+
+class KnowledgeRevision(BaseModel):
+    knowledge_id: UUID
+    revision: int
+    sha256: str
+    snapshot: KnowledgeRead
+
+
+class RevisionSummary(BaseModel):
+    revision: int
+    title: str
+    updated_at: AwareDatetime
+    sha256: str
+
+
+class RevisionPage(BaseModel):
+    items: list[RevisionSummary]
+    total: int
+    skip: int
+    limit: int

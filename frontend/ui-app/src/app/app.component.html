@@ -218,6 +218,7 @@
             </section>
           }
           <div class="content-card"><h3>Contenu</h3><pre class="content-text">{{ item.content }}</pre></div>
+          <app-knowledge-sources [knowledge]="item" [canEdit]="can('knowledge.update')" (changed)="openKnowledge($event)" />
           <app-knowledge-relations
             [knowledgeId]="item.knowledge_id"
             [canCreate]="can('knowledge.create')"

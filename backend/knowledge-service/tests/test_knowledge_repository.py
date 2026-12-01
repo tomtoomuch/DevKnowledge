@@ -27,7 +27,11 @@ def collection():
 @pytest.fixture
 def repository(collection):
     database = MagicMock()
-    database.__getitem__.return_value = collection
+    revisions = MagicMock()
+    revisions.create_index = AsyncMock()
+    revisions.insert_one = AsyncMock()
+    revisions.find_one = AsyncMock()
+    database.__getitem__.side_effect = lambda name: revisions if name == "knowledge_revisions" else collection
     return MongoKnowledgeRepository(database)
 
 
@@ -142,6 +146,7 @@ def test_global_search_matches_literals_only_and_can_combine_favorite_filter(rep
 
 
 def test_update_is_atomic_and_only_targets_active_documents(repository, collection, item):
+    collection.find_one.return_value = repository._encode(item)
     changes = {"title": "Updated", "updated_at": item["updated_at"]}
     collection.find_one_and_update.return_value = repository._encode({**item, **changes})
     assert run(repository.update(item["knowledge_id"], changes))["title"] == "Updated"
@@ -155,6 +160,7 @@ def test_update_is_atomic_and_only_targets_active_documents(repository, collecti
 
 
 def test_soft_delete_is_atomic_and_never_calls_physical_delete(repository, collection, item):
+    collection.find_one.return_value = repository._encode(item)
     collection.find_one_and_update.return_value = repository._encode(item)
     assert run(repository.soft_delete(item["knowledge_id"], item["updated_at"])) is True
     collection.find_one_and_update.assert_awaited_once_with(
@@ -201,6 +207,7 @@ def test_tag_assignment_checks_catalog_and_stores_uuid_strings(repository, colle
     tag_id = uuid4()
     repository.tags.ensure_exist = AsyncMock()
     item["tag_ids"] = [tag_id]
+    collection.find_one.return_value = repository._encode(item)
     assert run(repository.create(item))["tag_ids"] == [tag_id]
     repository.tags.ensure_exist.assert_awaited_once_with([tag_id])
     assert collection.insert_one.await_args.args[0]["tag_ids"] == [str(tag_id)]
@@ -244,9 +251,7 @@ def test_technology_lists_encode_decode_and_validate_links(repository, collectio
     assert changed["technology_version_ids"] == [version]
     repository.technologies.ensure_links.assert_awaited_with([], [version])
     assert collection.find_one_and_update.await_args.args[1]["$set"]["technology_ids"] == []
-    assert collection.find_one.call_args.kwargs["projection"] == {
-        "technology_ids": 1, "technology_version_ids": 1,
-    }
+    assert collection.find_one.call_args.args[0]["revision"] == 1
 
 
 def test_technology_filters_compose_with_tag_and_text(repository, collection, item):

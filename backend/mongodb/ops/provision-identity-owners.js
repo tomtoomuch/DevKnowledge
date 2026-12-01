@@ -16,14 +16,16 @@
   const database = db.getSiblingDB(name);
   const actions = ["find", "insert", "update", "remove", "createIndex", "createCollection", "listIndexes"];
   const entries = [
-    ["kmsBusinessOwner", kms, kmsPassword, ["knowledge_items", "knowledge_types", "tags", "technologies", "technology_versions", "relation_types", "knowledge_relations"]],
+    ["kmsBusinessOwner", kms, kmsPassword, ["knowledge_items", "knowledge_revisions", "knowledge_types", "tags", "technologies", "technology_versions", "relation_types", "knowledge_relations"]],
     ["supervisorIdentityOwner", supervisor, supervisorPassword, ["users", "sessions", "roles", "permissions", "user_roles", "role_permissions", "auth_bootstrap", "identity_admin_mutex"]],
   ];
   const normalized = privileges => privileges.map(p => JSON.stringify({ db: p.resource.db,
     collection: p.resource.collection, actions: [...p.actions].sort() })).sort().join("|");
+  const privilegesFor = collections => collections.map(collection => ({resource: {db: name, collection},
+    actions: collection === "knowledge_revisions" ? ["find", "insert", "createIndex", "createCollection", "listIndexes"] : actions}));
   // Inspect all existing grants before creating anything.
   for (const [roleName, username, , collections] of entries) {
-    const privileges = collections.map(collection => ({ resource: { db: name, collection }, actions }));
+    const privileges = privilegesFor(collections);
     const existingRole = database.getRole(roleName, { showPrivileges: true });
     const existingUser = database.getUser(username);
     if (existingRole && (existingRole.roles.length || normalized(existingRole.privileges) !== normalized(privileges))) throw new Error("Unexpected existing owner role");
@@ -31,7 +33,7 @@
   }
   for (const [roleName, username, password, collections] of entries) {
     if (!database.getRole(roleName)) database.createRole({ role: roleName, roles: [],
-      privileges: collections.map(collection => ({ resource: { db: name, collection }, actions })) });
+      privileges: privilegesFor(collections) });
     if (!database.getUser(username)) database.createUser({ user: username, pwd: password, roles: [{ role: roleName, db: name }] });
   }
   print("Restricted business and identity accounts verified; existing passwords unchanged");

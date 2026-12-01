@@ -16,6 +16,8 @@ def main():
     parser.add_argument("--project", required=True)
     parser.add_argument("--env-file", type=Path, required=True)
     parser.add_argument("--backup", type=Path, required=True)
+    parser.add_argument("--add-knowledge-revisions", action="store_true",
+                        help="Extend the existing KMS owner with append-only history access, after the same restore gates")
     args = parser.parse_args()
     compose = ["docker", "compose", "--env-file", str(args.env_file.resolve()), "-p", args.project,
                "-f", str(ROOT / "compose.yaml")]
@@ -38,7 +40,8 @@ def main():
         env[name] = str(settings[name])
         command += ["-e", name]
     command += ["mongodb"]
-    script = (ROOT / "backend/mongodb/ops/provision-identity-owners.js").read_text(encoding="utf-8")
+    script_name = "add-knowledge-revisions-role.js" if args.add_knowledge_revisions else "provision-identity-owners.js"
+    script = (ROOT / "backend/mongodb/ops" / script_name).read_text(encoding="utf-8")
     shell(command, AUTH + "globalThis.db = database;\n" + script, env=env)
     print(json.dumps({"provisioned": True, "writers_stopped": True,
                       "message": "Restricted accounts verified. Existing passwords and documents unchanged."}))

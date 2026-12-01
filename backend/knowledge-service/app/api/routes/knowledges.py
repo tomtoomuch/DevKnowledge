@@ -10,6 +10,7 @@ from pymongo.errors import ConnectionFailure
 from app.repositories.knowledge_repository import MongoKnowledgeRepository
 from app.schemas.knowledge import (
     KnowledgeCreate, KnowledgePage, KnowledgeRead, KnowledgeType, KnowledgeUpdate, Status,
+    KnowledgeRevision, RevisionPage,
 )
 from app.services.knowledge_service import KnowledgeService, RequesterIdentity
 from app.auth.local import requester_identity as get_requester_identity, require
@@ -102,6 +103,32 @@ async def get_knowledge(knowledge_id: UUID, response: Response, service: Service
                         requester: Requester) -> KnowledgeRead:
     require(requester, "knowledge.read")
     return with_etag(await service.get(knowledge_id), response)
+
+
+@router.get("/{knowledge_id}/revisions", response_model=RevisionPage)
+async def list_revisions(knowledge_id: UUID, response: Response, service: Service, requester: Requester,
+                         skip: Annotated[int, Query(ge=0)] = 0,
+                         limit: Annotated[int, Query(ge=1, le=100)] = 20) -> dict:
+    require(requester, "knowledge.read")
+    response.headers["Cache-Control"] = "no-store"
+    result = await service.repository.list_revisions(knowledge_id, skip=skip, limit=limit)
+    if result is None:
+        raise HTTPException(404, "Knowledge not found")
+    return result
+
+
+@router.get("/{knowledge_id}/revisions/{version}", response_model=KnowledgeRevision)
+async def get_revision(knowledge_id: UUID, version: int, response: Response,
+                       service: Service, requester: Requester) -> dict:
+    require(requester, "knowledge.read")
+    if version < 0 or version >= 2**63 - 1:
+        raise HTTPException(422, "Invalid revision")
+    result = await service.repository.get_revision(knowledge_id, version)
+    if result is None:
+        raise HTTPException(404, "Knowledge revision not found")
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["ETag"] = f'"{result["sha256"]}"'
+    return result
 
 
 @router.patch("/{knowledge_id}", response_model=KnowledgeRead,

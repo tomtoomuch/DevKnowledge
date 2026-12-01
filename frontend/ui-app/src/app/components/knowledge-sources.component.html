@@ -1,0 +1,49 @@
+<section aria-label="Sources et versions">
+  <h3>Sources</h3>
+  <p>Les références sont déclarées par l’auteur ; leur contenu n’est pas téléchargé automatiquement.</p>
+  <ul>
+    @for (source of knowledge.sources ?? []; track $index) {
+      <li><strong>{{ source.title }}</strong> — {{ source.reference }}
+        @if (source.locator) { <span> · {{ source.locator }}</span> }
+        @if (canEdit) { <button type="button" (click)="remove($index)" [disabled]="busy()">Retirer cette source</button> }
+      </li>
+    } @empty { <li>Aucune source renseignée.</li> }
+  </ul>
+  @if (canEdit && (knowledge.sources?.length ?? 0) < 16) {
+    <form [formGroup]="form" (ngSubmit)="add()">
+      <label>Titre de la source <input formControlName="title" maxlength="200" /></label>
+      <label>Référence ou URL <input formControlName="reference" maxlength="2000" /></label>
+      <label>Page, section ou passage (facultatif) <input formControlName="locator" maxlength="300" /></label>
+      <button type="submit" [disabled]="form.invalid || busy()">Ajouter la source</button>
+    </form>
+  }
+  @if (error()) { <p class="error" role="alert">{{ error() }}</p> }
+  @if (busy()) { <p role="status">Chargement…</p> }
+  <h3>Versions consultables</h3>
+  <p>Les versions sont conservées à partir de l’activation de l’historique. Les versions antérieures absentes ne sont pas reconstituées.</p>
+  <button type="button" (click)="loadHistory()" [disabled]="busy()">Afficher les versions</button>
+  @if (history(); as page) {
+    <ul>
+      @for (version of page.items; track version.revision) {
+        <li><button type="button" (click)="view(version.revision)" [disabled]="busy()">Version {{ version.revision }} · {{ version.title }}</button>
+          <time>{{ version.updated_at | date:'short' }}</time>
+        </li>
+      }
+    </ul>
+    <div class="actions">
+      <button type="button" (click)="loadHistory(page.skip - page.limit)" [disabled]="page.skip === 0 || busy()">Précédentes</button>
+      <button type="button" (click)="loadHistory(page.skip + page.limit)" [disabled]="page.skip + page.limit >= page.total || busy()">Suivantes</button>
+    </div>
+  }
+  @if (viewed(); as version) {
+    <article aria-label="Version conservée">
+      <h4>{{ version.snapshot.title }} — version {{ version.revision }}</h4>
+      <p>{{ version.snapshot.status }} · {{ version.snapshot.description }}</p>
+      <pre>{{ version.snapshot.content }}</pre>
+      <ul>@for (source of version.snapshot.sources ?? []; track $index) {
+        <li>{{ source.title }} — {{ source.reference }} · {{ source.locator }}</li>
+      }</ul>
+      <details><summary>Empreinte de cette version</summary><code>{{ version.sha256 }}</code></details>
+    </article>
+  }
+</section>
