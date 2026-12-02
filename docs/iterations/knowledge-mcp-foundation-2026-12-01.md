@@ -2,9 +2,9 @@
 
 ## Verdict et périmètre
 
-**Candidat local qualifié pour une revue et une recette d'activation.** Branche `codex/knowledge-mcp-foundation`, base `chat` `337d0c00be1b3d20c1c0d2bfc46ca73da85ca1ee`. Le choix utilisateur est un client local **stdio**, sur le **corpus partagé** accessible avec `knowledge.read`.
+**Activé localement le 2 décembre 2026 après sauvegarde vérifiée.** Branche `codex/knowledge-mcp-foundation`, base `chat` `337d0c00be1b3d20c1c0d2bfc46ca73da85ca1ee`. Le choix utilisateur est un orchestrateur maison utilisant un client local **stdio**, sur le **corpus partagé** accessible avec `knowledge.read`.
 
-Le serveur MCP fonctionne avec un client réel sur une pile isolée. Aucun modèle Ollama n'est encore qualifié pour le contrat de réponse essayé. Aucune migration des volumes de l'installation existante, fusion, promotion ou configuration du client personnel n'a été effectuée dans ce lot. Les tickets n'ont pas été fermés ; la CI distante du candidat reste à exécuter.
+Le serveur MCP fonctionne avec un client réel sur une pile isolée. L'installation locale active possède maintenant la collection d'historique et ses droits append-only ; les cinq services sont sains. Aucun modèle Ollama n'est encore qualifié pour le contrat de réponse essayé et aucune session réelle n'a été créée pour l'orchestrateur. Les tickets n'ont pas été fermés ; la CI distante du candidat reste à exécuter.
 
 ## Livré
 
@@ -27,6 +27,14 @@ Le serveur MCP fonctionne avec un client réel sur une pile isolée. Aucun modè
 | Scripts d'exploitation | **25 tests réussis** |
 | Recette réelle stdio | **Réussite**, modes SDK `auto` et `legacy`, migration/idempotence, citations exactes, relations, refus d'accès après suppression et révocation |
 | Régression identité et restauration | **Réussite** : pannes/reprise, sauvegarde/restauration des documents/index et grants restreints, session historique après restauration |
+
+## Activation locale — 2 décembre 2026
+
+La migration de l'installation `devknowledge` a été exécutée après une sauvegarde cohérente de ses 15 collections. L'archive est `backups/mcp-activation-20261202-3767da5`, de hash SHA-256 `16ee20d6b7c6d27683170548f31a5972f22b3433b2afc552fe7789c17164f199`. Les images en cours d'exécution ont aussi été préservées sous `devknowledge-pre-mcp-20261202:*`; les systèmes de fichiers historiques KMS et frontend sont archivés localement pour le retour arrière.
+
+Le rôle KMS possède désormais seulement `find`, `insert`, `createIndex`, `createCollection` et `listIndexes` sur `knowledge_revisions`. Un contrôle depuis le conteneur KMS confirme la lecture, et MongoDB refuse les opérations `update` et `delete`. La collection active est vide, avec les index `_id_` et `knowledge_revision`. La route d'historique via Gateway renvoie 401 sans session, ce qui établit que le nouveau routage passe bien par l'autorité d'identité. Gateway, KMS, frontend, Supervisor et MongoDB sont tous sains après recréation des services applicatifs ; aucune connaissance existante n'a été créée, modifiée ou supprimée pendant l'activation.
+
+Le serveur MCP attend une session utilisateur et échoue délibérément sans `DEVKNOWLEDGE_SESSION_FILE`. Sa suite locale de trois tests a réussi après l'activation. L'orchestrateur maison reste à raccorder avec un compte autorisé ; cette étape demandera une authentification interactive et n'a pas été simulée avec des identifiants réels.
 
 Commandes principales :
 

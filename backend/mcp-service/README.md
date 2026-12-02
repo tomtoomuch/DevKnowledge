@@ -31,7 +31,9 @@ Dans la configuration de lancement du client MCP, utiliser ces champs (adapter l
 }
 ```
 
-Ce fragment décrit le processus ; son conteneur de configuration dépend du client choisi. Aucun port MCP n'est ouvert. `stdout` appartient au protocole ; les journaux vont sur `stderr`. La Gateway doit être une origine HTTP(S) littérale `127.0.0.1` ou `::1`, avec un port explicite. Les redirections et proxies d'environnement sont désactivés.
+Ce fragment est le contrat de lancement de l'orchestrateur maison : il doit démarrer un processus MCP par session utilisateur et ne jamais mettre `reader.session` dans un prompt, une trace de modèle ou un journal. Aucun port MCP n'est ouvert. `stdout` appartient au protocole ; les journaux vont sur `stderr`. La Gateway doit être une origine HTTP(S) littérale `127.0.0.1` ou `::1`, avec un port explicite. Les redirections et proxies d'environnement sont désactivés.
+
+L'orchestrateur peut appeler Ollama séparément, après une lecture MCP autorisée. Il transmet au modèle uniquement les extraits et citations retournés par les outils, puis conserve avec la réponse les triplets `knowledge_id`, `revision`, `sha256`. Ollama ne reçoit ni session DevKnowledge, ni accès MongoDB, ni pouvoir d'appeler les outils d'écriture ; son choix de modèle est indépendant de ce serveur stdio.
 
 ## Outils
 
