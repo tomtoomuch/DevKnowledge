@@ -5,7 +5,7 @@ import tempfile
 import unittest
 
 import httpx
-from mcp.client import Client
+from fastmcp import Client
 
 from devknowledge_mcp.gateway import Gateway, GatewayError
 from devknowledge_mcp.server import create_server
@@ -38,22 +38,22 @@ class ReadOnlyServerTests(unittest.TestCase):
             server = create_server(Gateway(ORIGIN, path, transport=httpx.MockTransport(upstream)))
             async with Client(server) as client:
                 discovered = await client.list_tools()
-                self.assertEqual({tool.name for tool in discovered.tools},
+                self.assertEqual({tool.name for tool in discovered},
                                  {"search_knowledge", "get_knowledge", "get_related_knowledge"})
-                self.assertTrue(all(tool.annotations.read_only_hint for tool in discovered.tools))
+                self.assertTrue(all(tool.annotations.read_only_hint for tool in discovered))
                 result = await client.call_tool("get_knowledge", {"knowledge_id": ID, "max_chars": 50})
                 self.assertFalse(result.is_error)
-                data = result.structured_content
+                data = result.data
                 self.assertEqual(data["next_offset"], 50)
                 self.assertEqual(data["sha256"], "b" * 64)
                 self.assertEqual(data["content"], "x" * 50)
-                result = await client.call_tool("search_knowledge", {"query": "guide", "limit": 21})
+                result = await client.call_tool("search_knowledge", {"query": "guide", "limit": 21}, raise_on_error=False)
                 self.assertTrue(result.is_error)
-                result = await client.call_tool("get_knowledge", {"knowledge_id": "../../users"})
+                result = await client.call_tool("get_knowledge", {"knowledge_id": "../../users"}, raise_on_error=False)
                 self.assertTrue(result.is_error)
                 for code in (401, 403, 503):
                     state["status"] = code
-                    result = await client.call_tool("search_knowledge", {"query": "guide"})
+                    result = await client.call_tool("search_knowledge", {"query": "guide"}, raise_on_error=False)
                     self.assertTrue(result.is_error)
                     self.assertNotIn("private-backend-error", str(result))
                 self.assertTrue(seen)

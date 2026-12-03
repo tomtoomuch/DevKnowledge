@@ -11,7 +11,7 @@ Le serveur MCP fonctionne avec un client réel sur une pile isolée. L'installat
 - Sources déclaratives bornées dans l'API et Angular ; consultation de l'historique et d'une version précise.
 - Snapshots de versions enregistrées avant mutation conditionnelle ; hash canonique SHA-256, contrôle d'intégrité et rôle MongoDB sans modification/suppression des archives.
 - Migration explicite d'un rôle KMS existant, après les contrôles de sauvegarde/restauration du script d'exploitation ; refus des grants inattendus, second passage idempotent.
-- Serveur MCP officiel Python 2.3.0, stdio uniquement : `search_knowledge`, `get_knowledge`, `get_related_knowledge`. Session utilisateur via Gateway, DPAPI Windows, bornes de requêtes et réponses, délais, révocation, contenu documentaire traité comme donnée.
+- Serveur FastMCP 4.2.6 sur le SDK MCP v2, stdio uniquement : `search_knowledge`, `get_knowledge`, `get_related_knowledge`. Session utilisateur via Gateway, DPAPI Windows, bornes de requêtes et réponses, délais, révocation, contenu documentaire traité comme donnée.
 - Corpus synthétique de 12 documents et 24 questions, recette Docker/stdio reproductible, sonde Ollama indépendante. Dépendances MCP figées avec hashes et marqueurs Windows/Linux ; jobs CI ajoutés.
 - README, index et feuille de route alignés sur l'intégration de DOC-41 et la promotion du 30 novembre.
 

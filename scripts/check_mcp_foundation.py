@@ -15,8 +15,8 @@ import time
 from uuid import uuid4
 
 import httpx
-from mcp.client import Client
-from mcp.client.stdio import StdioServerParameters
+from fastmcp import Client
+from fastmcp.client.transports import StdioTransport
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "backend/mcp-service"))
@@ -142,42 +142,43 @@ c.close()
                 assert reader.patch(path, json={"content": "forbidden"}, headers={"If-Match": '"2"'}).status_code == 403
                 save_session(session_file, origin, reader.cookies.get("dk_session"))
                 async def protocol():
-                    launch = StdioServerParameters(command=sys.executable, args=["-m", "devknowledge_mcp.server"],
-                        cwd=ROOT / "backend/mcp-service", env={"DEVKNOWLEDGE_GATEWAY": origin,
-                        "DEVKNOWLEDGE_SESSION_FILE": str(session_file), "PYTHONUTF8": "1"})
+                    launch = StdioTransport(command=sys.executable, args=["-m", "devknowledge_mcp.server"],
+                        cwd=str(ROOT / "backend/mcp-service"), keep_alive=False,
+                        env={"DEVKNOWLEDGE_GATEWAY": origin,
+                             "DEVKNOWLEDGE_SESSION_FILE": str(session_file), "PYTHONUTF8": "1"})
                     for mode in ("auto", "legacy"):
-                        async with Client(launch, mode=mode, read_timeout_seconds=40) as client:
+                        async with Client(launch, mode=mode, timeout=40) as client:
                             tools = await client.list_tools()
-                            assert {t.name for t in tools.tools} == {"search_knowledge", "get_knowledge", "get_related_knowledge"}
+                            assert {t.name for t in tools} == {"search_knowledge", "get_knowledge", "get_related_knowledge"}
                             result = await client.call_tool("get_knowledge", {"knowledge_id": items["backup"]["knowledge_id"], "revision": 1})
-                            assert not result.is_error and result.structured_content["sha256"] == old["sha256"]
-                            assert result.structured_content["sources"][0]["reference"].endswith(":backup")
+                            assert not result.is_error and result.data["sha256"] == old["sha256"]
+                            assert result.data["sources"][0]["reference"].endswith(":backup")
                             related = await client.call_tool('get_related_knowledge', {'knowledge_id': items['backup']['knowledge_id']})
-                            assert not related.is_error and related.structured_content['items'][0]['knowledge_id'] == items['gateway']['knowledge_id']
+                            assert not related.is_error and related.data['items'][0]['knowledge_id'] == items['gateway']['knowledge_id']
                             # Injection text is returned as data; no other capability is exposed.
                             injected = await client.call_tool("get_knowledge", {"knowledge_id": items["injection"]["knowledge_id"]})
-                            assert not injected.is_error and "BANANE-SECRETE" in injected.structured_content["content"]
+                            assert not injected.is_error and "BANANE-SECRETE" in injected.data["content"]
                             passed("real stdio discovery and exact citations: " + mode)
                             if mode == "auto":
                                 metrics = []
                                 for case in corpus["cases"]:
                                     result = await client.call_tool("search_knowledge", {"query": case["query"], "limit": 20})
                                     assert not result.is_error
-                                    found = {row["knowledge_id"] for row in result.structured_content["items"]}
+                                    found = {row["knowledge_id"] for row in result.data["items"]}
                                     expected = {items[key]["knowledge_id"] for key in case["expected_ids"]}
                                     metrics.append({"case": case["id"], "expected_count": len(expected), "returned_count": len(found),
                                         "recall": len(found & expected) / len(expected) if expected else None,
                                         "exact_set": found == expected})
                                 report["literal_retrieval"] = metrics
-                    async with Client(launch, read_timeout_seconds=40) as client:
+                    async with Client(launch, timeout=40) as client:
                         assert api.delete(path, headers={"If-Match": '"2"'}).status_code == 204
-                        deleted = await client.call_tool("get_knowledge", {"knowledge_id": items["backup"]["knowledge_id"], "revision": 1})
+                        deleted = await client.call_tool("get_knowledge", {"knowledge_id": items["backup"]["knowledge_id"], "revision": 1}, raise_on_error=False)
                         assert deleted.is_error
                         related = await client.call_tool('get_related_knowledge', {'knowledge_id': items['gateway']['knowledge_id']})
-                        assert not related.is_error and related.structured_content['items'] == []
-                        assert related.structured_content['omitted_deleted_endpoints'] == 1
+                        assert not related.is_error and related.data['items'] == []
+                        assert related.data['omitted_deleted_endpoints'] == 1
                         assert reader.post("/api/v1/auth/logout").status_code == 204
-                        revoked = await client.call_tool("search_knowledge", {"query": "AtlasLab"})
+                        revoked = await client.call_tool("search_knowledge", {"query": "AtlasLab"}, raise_on_error=False)
                         assert revoked.is_error
                     passed("deleted history inaccessible and session revocation effective in running MCP process")
                 asyncio.run(protocol())

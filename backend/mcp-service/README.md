@@ -1,6 +1,6 @@
 # DevKnowledge MCP local
 
-Premier lot en lecture seule, transport **stdio**, corpus partagé entre les comptes ayant `knowledge.read`. Le serveur utilise la Gateway existante ; il ne possède ni accès MongoDB, ni secret de service interne, ni outil d'écriture. Ollama n'est pas nécessaire pour utiliser ces outils depuis un client MCP.
+Premier lot en lecture seule construit avec **FastMCP 4.2.6**, transport **stdio**, corpus partagé entre les comptes ayant `knowledge.read`. Le serveur utilise la Gateway existante ; il ne possède ni accès MongoDB, ni secret de service interne, ni outil d'écriture. Ollama n'est pas nécessaire pour utiliser ces outils depuis un client MCP.
 
 Prérequis : Python 3.14, Gateway locale sur cette révision, droits MongoDB de l'historique provisionnés. Pour une installation existante, suivre d'abord la [procédure de migration](../../docs/operations/knowledge-mcp.md). Ce candidat ne met pas à jour automatiquement une installation existante.
 
@@ -63,6 +63,6 @@ Une révocation par l'administrateur peut laisser un fichier local inutilisable.
 .\.venv\Scripts\python.exe ..\..\scripts\check_mcp_foundation.py --offline
 ```
 
-Les deux dernières commandes créent une pile Docker jetable et un corpus synthétique. Le SDK officiel lance réellement le serveur stdio, dans ses modes `auto` et `legacy`. `--offline` réutilise les images préparées sans build ni pull ; le réseau DMZ conserve sa topologie normale, ce test n'atteste pas une déconnexion physique. Résultats sous `test-results/dk-mcp-foundation-*/summary.json`.
+Les deux dernières commandes créent une pile Docker jetable et un corpus synthétique. Le client FastMCP lance réellement le serveur stdio, dans ses modes `auto` et `legacy`. `--offline` réutilise les images préparées sans build ni pull ; le réseau DMZ conserve sa topologie normale, ce test n'atteste pas une déconnexion physique. Résultats sous `test-results/dk-mcp-foundation-*/summary.json`.
 
 Ce lot ne comporte pas de recherche sémantique, d'embeddings, de génération Ollama intégrée, de pièces jointes, de corpus privés par compte, de transport MCP distant ni de configuration automatique du client personnel.
