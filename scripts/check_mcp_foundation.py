@@ -1,7 +1,8 @@
 """Exercise real stdio MCP -> Gateway -> Supervisor -> KMS on a disposable stack.
 
 Run with backend/mcp-service/.venv Python. No developer .env or volumes are read.
-Only the Gateway is published, on an ephemeral loopback port. Always cleans up.
+Only the Gateway is published, on an ephemeral loopback port. FastMCP itself
+runs in its Compose service through stdio. Always cleans up.
 """
 
 import argparse
@@ -19,8 +20,6 @@ from fastmcp import Client
 from fastmcp.client.transports import StdioTransport
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "backend/mcp-service"))
-from devknowledge_mcp.session import save_session
 from mongodb_backup import AUTH
 
 
@@ -44,7 +43,6 @@ def main():
     compose = ["docker", "compose", "--env-file", str(ROOT / "tests/stabilization.env"), "-p", project,
                "-f", str(ROOT / "compose.yaml"), "-f", str(ROOT / "tests/compose.identity.yaml"), "-f", str(overlay)]
     report = {"success": False, "project": project, "offline": args.offline, "checks": []}
-    session_file = output / "reader.session"
     def run(command, *, stdin=None, timeout=180):
         result = subprocess.run(command, cwd=ROOT, env=env, input=stdin, text=True, encoding="utf-8",
                                 errors="replace", capture_output=True, timeout=timeout)
@@ -66,6 +64,8 @@ def main():
         if not args.offline:
             print("Building isolated stack", flush=True)
             (output / "build.log").write_text(run(compose + ["build"], timeout=900), encoding="utf-8")
+            (output / "mcp-build.log").write_text(
+                run(compose + ["--profile", "mcp", "build", "mcp"], timeout=900), encoding="utf-8")
         run(compose + ["up", "-d", "--no-build", "--pull", "never", "mongodb"])
         # A ping can observe the entrypoint's temporary loopback MongoDB before
         # its users exist. Wait for the final network listener and actual owner.
@@ -140,12 +140,22 @@ c.close()
                 assert reader.get(path).status_code == 401
                 assert reader.post("/api/v1/auth/login", json={"username": "mcp-reader", "password": password}).status_code == 200
                 assert reader.patch(path, json={"content": "forbidden"}, headers={"If-Match": '"2"'}).status_code == 403
-                save_session(session_file, origin, reader.cookies.get("dk_session"))
+                token = reader.cookies.get("dk_session")
+                assert token
+                session_setup = (
+                    "import os; from pathlib import Path; "
+                    "from devknowledge_mcp.session import save_session; "
+                    "path = Path(os.environ['DEVKNOWLEDGE_SESSION_FILE']); "
+                    "path.parent.mkdir(parents=True, exist_ok=True); "
+                    f"save_session(path, os.environ['DEVKNOWLEDGE_GATEWAY'], {token!r}, allow_compose_gateway=True, "
+                    "compose_gateway_port=int(os.environ['DEVKNOWLEDGE_COMPOSE_GATEWAY_PORT']))"
+                )
+                run(compose + ["--profile", "mcp", "run", "--rm", "-T", "--no-deps", "mcp",
+                               "python", "-c", session_setup])
                 async def protocol():
-                    launch = StdioTransport(command=sys.executable, args=["-m", "devknowledge_mcp.server"],
-                        cwd=str(ROOT / "backend/mcp-service"), keep_alive=False,
-                        env={"DEVKNOWLEDGE_GATEWAY": origin,
-                             "DEVKNOWLEDGE_SESSION_FILE": str(session_file), "PYTHONUTF8": "1"})
+                    launch = StdioTransport(command="docker", args=compose[1:] + [
+                        "--profile", "mcp", "run", "--rm", "-T", "--no-deps", "mcp"],
+                        cwd=str(ROOT), keep_alive=False)
                     for mode in ("auto", "legacy"):
                         async with Client(launch, mode=mode, timeout=40) as client:
                             tools = await client.list_tools()
@@ -158,7 +168,7 @@ c.close()
                             # Injection text is returned as data; no other capability is exposed.
                             injected = await client.call_tool("get_knowledge", {"knowledge_id": items["injection"]["knowledge_id"]})
                             assert not injected.is_error and "BANANE-SECRETE" in injected.data["content"]
-                            passed("real stdio discovery and exact citations: " + mode)
+                            passed("containerized stdio discovery and exact citations: " + mode)
                             if mode == "auto":
                                 metrics = []
                                 for case in corpus["cases"]:
@@ -184,8 +194,6 @@ c.close()
                 asyncio.run(protocol())
         report["success"] = True
     finally:
-        if session_file.exists():
-            session_file.unlink()
         try:
             logs = run(compose + ["logs", "--no-color"])
             for key, value in settings.items():

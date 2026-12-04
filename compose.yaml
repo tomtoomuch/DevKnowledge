@@ -136,6 +136,35 @@ services:
       - no-new-privileges:true
     restart: unless-stopped
 
+  # La session MCP est lancée à la demande par l'orchestrateur avec
+  # `docker compose --profile mcp run ... mcp`: aucun port ni daemon MCP.
+  mcp:
+    image: devknowledge-mcp:latest
+    build:
+      context: ./backend/mcp-service
+      dockerfile: Dockerfile
+    profiles:
+      - mcp
+    environment:
+      DEVKNOWLEDGE_GATEWAY: http://api-gateway:${GATEWAY_PORT:-3000}
+      DEVKNOWLEDGE_ALLOW_COMPOSE_GATEWAY: "1"
+      DEVKNOWLEDGE_COMPOSE_GATEWAY_PORT: "${GATEWAY_PORT:-3000}"
+      DEVKNOWLEDGE_SESSION_FILE: /var/lib/devknowledge-mcp/reader.session
+      PYTHONUTF8: "1"
+    networks:
+      - internal
+    volumes:
+      - mcp-sessions:/var/lib/devknowledge-mcp
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    stdin_open: true
+    user: "10001:10001"
+
   mongodb:
     image: mongo:8.0
     environment:
@@ -178,6 +207,8 @@ volumes:
   mongodb-configdb:
     driver: local
   supervisor-metrics:
+    driver: local
+  mcp-sessions:
     driver: local
 
 networks:

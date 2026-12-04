@@ -20,8 +20,12 @@ class GatewayError(Exception):
 
 
 class Gateway:
-    def __init__(self, origin: str, session_file: Path, *, transport=None):
-        self.origin = gateway_origin(origin)
+    def __init__(self, origin: str, session_file: Path, *, transport=None, allow_compose_gateway: bool = False,
+                 compose_gateway_port: int = 3000):
+        self.allow_compose_gateway = allow_compose_gateway
+        self.compose_gateway_port = compose_gateway_port
+        self.origin = gateway_origin(origin, allow_compose_gateway=allow_compose_gateway,
+                                     compose_gateway_port=compose_gateway_port)
         self.session_file = session_file
         self.transport = transport
         self.slots = asyncio.Semaphore(2)
@@ -33,7 +37,8 @@ class Gateway:
         started = time.monotonic()
         status = 503
         try:
-            token = load_session(self.session_file, self.origin)
+            token = load_session(self.session_file, self.origin, allow_compose_gateway=self.allow_compose_gateway,
+                                 compose_gateway_port=self.compose_gateway_port)
             async with asyncio.timeout(15), self.slots:
                 async with httpx.AsyncClient(timeout=10, trust_env=False, follow_redirects=False,
                                              transport=self.transport) as client:

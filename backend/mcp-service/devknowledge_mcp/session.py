@@ -8,17 +8,21 @@ import stat
 from urllib.parse import urlsplit
 
 
-def gateway_origin(value: str) -> str:
+def gateway_origin(value: str, *, allow_compose_gateway: bool = False, compose_gateway_port: int = 3000) -> str:
     parsed = urlsplit(value)
-    if (parsed.scheme not in {"http", "https"} or parsed.hostname not in {"127.0.0.1", "::1"}
-            or parsed.username or parsed.password or parsed.path not in {"", "/"}
-            or parsed.query or parsed.fragment or not parsed.port):
-        raise ValueError("Gateway must be a loopback HTTP(S) origin with an explicit port")
+    is_loopback = parsed.scheme in {"http", "https"} and parsed.hostname in {"127.0.0.1", "::1"}
+    is_compose_gateway = (allow_compose_gateway and parsed.scheme == "http"
+                          and parsed.hostname == "api-gateway" and parsed.port == compose_gateway_port)
+    if (not (is_loopback or is_compose_gateway) or parsed.username or parsed.password
+            or parsed.path not in {"", "/"} or parsed.query or parsed.fragment or not parsed.port):
+        raise ValueError("Gateway must be a loopback HTTP(S) origin with an explicit port, or the fixed Compose Gateway")
     return value.rstrip("/")
 
 
-def save_session(path: Path, origin: str, token: str) -> None:
-    data = json.dumps({"gateway": gateway_origin(origin), "token": token}).encode()
+def save_session(path: Path, origin: str, token: str, *, allow_compose_gateway: bool = False,
+                 compose_gateway_port: int = 3000) -> None:
+    data = json.dumps({"gateway": gateway_origin(origin, allow_compose_gateway=allow_compose_gateway,
+                                                  compose_gateway_port=compose_gateway_port), "token": token}).encode()
     if not re.fullmatch(r"[0-9a-f]{64}", token):
         raise ValueError("Invalid session")
     if os.name == "nt":
@@ -32,7 +36,8 @@ def save_session(path: Path, origin: str, token: str) -> None:
         handle.write(data)
 
 
-def load_session(path: Path, origin: str) -> str:
+def load_session(path: Path, origin: str, *, allow_compose_gateway: bool = False,
+                 compose_gateway_port: int = 3000) -> str:
     try:
         if path.is_symlink() or path.stat().st_size > 16384:
             raise ValueError
@@ -49,7 +54,9 @@ def load_session(path: Path, origin: str) -> str:
                 raise ValueError
             data = data[6:]
         payload = json.loads(data)
-        if payload["gateway"] != gateway_origin(origin) or not re.fullmatch(r"[0-9a-f]{64}", payload["token"]):
+        if (payload["gateway"] != gateway_origin(origin, allow_compose_gateway=allow_compose_gateway,
+                                                   compose_gateway_port=compose_gateway_port)
+                or not re.fullmatch(r"[0-9a-f]{64}", payload["token"])):
             raise ValueError
         return payload["token"]
     except Exception:

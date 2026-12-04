@@ -130,7 +130,10 @@ def main():
     session_file = os.environ.get("DEVKNOWLEDGE_SESSION_FILE")
     if not session_file:
         raise SystemExit("DEVKNOWLEDGE_SESSION_FILE is required; run the login command first")
-    create_server(Gateway(origin, Path(session_file))).run(transport="stdio", show_banner=False)
+    allow_compose_gateway = os.environ.get("DEVKNOWLEDGE_ALLOW_COMPOSE_GATEWAY") == "1"
+    compose_gateway_port = int(os.environ.get("DEVKNOWLEDGE_COMPOSE_GATEWAY_PORT", "3000"))
+    create_server(Gateway(origin, Path(session_file), allow_compose_gateway=allow_compose_gateway,
+                          compose_gateway_port=compose_gateway_port)).run(transport="stdio", show_banner=False)
 
 
 if __name__ == "__main__":

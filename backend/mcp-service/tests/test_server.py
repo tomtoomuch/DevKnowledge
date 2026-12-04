@@ -90,9 +90,15 @@ class ReadOnlyServerTests(unittest.TestCase):
 
     def test_only_literal_loopback_origins(self):
         for origin in ("http://example.com:4200", "http://localhost:4200", "http://127.0.0.1:4200/path",
-                       "http://user:pass@127.0.0.1:4200", "http://127.0.0.1:4200/?x=y"):
+                       "http://user:pass@127.0.0.1:4200", "http://127.0.0.1:4200/?x=y",
+                       "http://api-gateway:3000"):
             with self.assertRaises(ValueError):
                 gateway_origin(origin)
+        self.assertEqual(gateway_origin("http://api-gateway:3000", allow_compose_gateway=True),
+                         "http://api-gateway:3000")
+        for origin in ("https://api-gateway:3000", "http://api-gateway:3001", "http://api-gateway:3000/path"):
+            with self.assertRaises(ValueError):
+                gateway_origin(origin, allow_compose_gateway=True)
 
 
 if __name__ == "__main__":
