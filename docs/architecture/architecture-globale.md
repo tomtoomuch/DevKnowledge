@@ -34,7 +34,7 @@ Son assistant IA doit s'appuyer sur le corpus autorisé de l'utilisateur, citer 
 | User Service      | Python / FastAPI  | Profils, préférences et rôles applicatifs             |
 | Knowledge Service | Python / FastAPI  | Gestion des connaissances                             |
 | RAG Service       | Python / FastAPI  | Recherche documentaire et orchestration IA            |
-| MCP Server        | Python / Fast MCP | Exposition contrôlée d'outils et de ressources        |
+| MCP Server        | À concevoir | Exposition contrôlée d'outils et de ressources        |
 | Embedding Worker  | Python            | Calcul des embeddings et indexation                   |
 | Base métier cible | PostgreSQL        | Données métier relationnelles, connaissances et RNCP (migration à définir) |\n| Base actuelle et IA | MongoDB         | Stockage actuel des connaissances, futur magasin de métadonnées et LLM |\n| Métriques locales | SQLite 3         | Historique de santé et de GPU du Superviseur |
 | Index vectoriel   | ChromaDB          | Recherche sémantique                                  |

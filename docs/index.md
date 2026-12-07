@@ -7,9 +7,7 @@
 
 État du code et limites au 1er décembre 2026 : [[roadmap]]. Les rapports datés ci-dessous conservent leurs preuves historiques.
 
-- [[iterations/knowledge-mcp-foundation-2026-12-01|Sources, historique et MCP stdio : premier candidat et résultats]]
-- [[operations/knowledge-mcp|Exploitation et migration de l'historique / MCP]]
-- [Guide de lancement du client MCP local](../backend/mcp-service/README.md)
+- [[operations/knowledge-history|Sources et historique des connaissances : exploitation et migration]]
 
 - [Suivi des tickets Linear DOC](https://linear.app/documentation-perso/team/DOC/all)
 - [[iterations/issue-16-supervisor-session-store|Reprise des sessions du Superviseur — PR #21]]

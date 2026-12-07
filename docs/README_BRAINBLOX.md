@@ -59,7 +59,7 @@ graph TD
 
     **user-service :** Handles all user-related CRUD.
     **knowledge-service :** Handles the core CRUD for knowledge articles and concepts. This is the source data for our RAG system.
-    **mcp-service :** Manages the meta-data—what tools/skills are available to the entire system.
+    **future MCP service :** To be designed; its responsibilities, tools and security boundaries are not implemented.
 
 4. The AI Core (Intelligence & Context)
 
