@@ -1,5 +1,6 @@
 const express = require("express");
 const { createKmsProxy } = require("./kms-proxy");
+const { createMcpProxy } = require("./mcp-proxy");
 const { sessionCookie, permissionFor, validPrincipal, createSessionLookup } = require("./session-auth");
 const { checkFrontend } = require("./frontend-health");
 const { createFrontendProxy } = require("./frontend-proxy");
@@ -9,6 +10,7 @@ const { createIdentityReadiness } = require("./readiness");
 
 function createApp({
     kmsBaseUrl = process.env.KMS_BASE_URL || "http://127.0.0.1:8000",
+    mcpBaseUrl = process.env.MCP_BASE_URL,
     kmsTimeoutMs = Number(process.env.KMS_TIMEOUT_MS || 10000),
     sessionLookup = null,
     authEnabled = process.env.AUTH_MODE !== "disabled",
@@ -125,6 +127,8 @@ function createApp({
         next();
     }
     const rawJson = express.raw({ type: () => true, limit: "1mb", inflate: false });
+    if (mcpBaseUrl && !authEnabled) throw new Error("MCP requires Gateway authentication");
+    if (mcpBaseUrl) app.all("/mcp", rejectCrossOrigin, rawJson, createMcpProxy(mcpBaseUrl));
     app.post("/api/v1/auth/login", throttleLogin, rawJson, identityRelay);
     app.post(/^\/api\/v1\/auth\/logout\/?$/, rawJson, identityRelay);
     if (migrated) app.get(/^\/api\/v1\/auth\/me\/?$/, identityRelay);
@@ -166,7 +170,7 @@ function createApp({
         // Internal FastAPI/OpenAPI paths are deliberately NOT SPA routes.
         const reserved = new Set(["/docs", "/redoc", "/openapi.json",
             "/metrics", "/internal"]);
-        if (reserved.has(req.path.toLowerCase()) ||
+        if (reserved.has(req.path.toLowerCase()) || /^\/mcp(?:\/|$)/i.test(req.path) ||
             req.path === "/api" || req.path.startsWith("/api/") ||
             req.path === "/health" || req.path.startsWith("/health/")) {
             return res.status(404).json({ detail: "Route not found" });
