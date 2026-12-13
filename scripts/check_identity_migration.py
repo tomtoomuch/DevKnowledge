@@ -233,7 +233,7 @@ if (database.identity_admin_mutex.findOne({_id:"admin",owner:{$exists:true}})) t
         assert all(network.get("internal") for network in config["networks"].values())
         assert config["services"]["api-kms"]["environment"]["KMS_SERVICE_TOKEN_MODE"] == "required"
         assert config["services"]["supervisor"]["environment"]["SUPERVISOR_IDENTITY_MODE"] == "active"
-        passed("normal identity configuration, no published ports, both networks internal")
+        passed("normal identity configuration, no published ports, all networks internal")
         if not args.offline:
             print("Building isolated identity stack", flush=True)
             result = run(compose + ["build"], timeout=900)

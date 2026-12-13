@@ -19,11 +19,45 @@ class OfflineChecksTests(unittest.TestCase):
                 checks.local_images(config)
             run.assert_called_once_with(["docker", "image", "inspect", "missing:local"], check=False)
 
+    def test_default_compose_topology_keeps_fastmcp_optional_and_private(self):
+        for isolated_dmz in (False, True):
+            with self.subTest(isolated_dmz=isolated_dmz):
+                config = {
+                    "services": {
+                        "frontend": {"networks": ["dmz"]},
+                        "api-gateway": {"networks": ["dmz", "internal", "mcp-private"]},
+                        "api-kms": {"networks": ["internal"]},
+                        "mongodb": {"networks": ["internal"]},
+                        "supervisor": {"networks": ["internal"]},
+                    },
+                    "networks": {
+                        "dmz": {"internal": isolated_dmz},
+                        "internal": {"internal": True},
+                        "mcp-private": {"internal": True},
+                    },
+                }
+                checks.verify_topology(config, isolated_dmz=isolated_dmz)
+                config["networks"]["mcp-private"]["internal"] = False
+                with self.assertRaisesRegex(AssertionError, "routing mode for mcp-private"):
+                    checks.verify_topology(config, isolated_dmz=isolated_dmz)
+                config["networks"]["mcp-private"]["internal"] = True
+                config["services"]["mcp"] = {"networks": ["mcp-private"]}
+                with self.assertRaisesRegex(AssertionError, "without the MCP profile"):
+                    checks.verify_topology(config, isolated_dmz=isolated_dmz)
+
+    def test_offline_inspects_mcp_private_network(self):
+        internal = result([{"Internal": True, "EnableIPv6": False}])
+        external = result([{"Internal": False, "EnableIPv6": False}])
+        with patch.object(checks, "run", side_effect=[internal, internal, external]) as run:
+            with self.assertRaisesRegex(AssertionError, "Offline network mcp-private"):
+                checks.verify_offline_network({})
+            run.assert_called_with(["docker", "network", "inspect", checks.PROJECT + "_mcp-private"])
+
     def verify_rejection(self, attachments, routes, message):
         images = {"api-kms": {"id": "sha256:test"}}
         network = [{"Internal": True, "EnableIPv6": False}]
         container = [{"Image": "sha256:test", "NetworkSettings": {"Networks": attachments}}]
-        with patch.object(checks, "run", side_effect=[result(network), result(network), result(container)]), \
+        with patch.object(checks, "run", side_effect=[result(network)] * 3 + [result(container)]), \
              patch.object(checks, "compose", side_effect=[subprocess.CompletedProcess([], 0, "container", ""),
                                                           subprocess.CompletedProcess([], 0, routes, "")]), \
              patch.object(checks, "kms_python") as probe:

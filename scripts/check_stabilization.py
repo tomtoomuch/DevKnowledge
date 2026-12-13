@@ -120,27 +120,45 @@ def local_images(config):
     return images
 
 
-def expected_networks(service):
-    return {"frontend": {"dmz"}, "api-gateway": {"dmz", "internal"},
-            "api-kms": {"internal"}, "mongodb": {"internal"},
-            "supervisor": {"internal"}}[service]
+DEFAULT_ATTACHMENTS = {
+    "frontend": {"dmz"},
+    "api-gateway": {"dmz", "internal", "mcp-private"},
+    "api-kms": {"internal"},
+    "mongodb": {"internal"},
+    "supervisor": {"internal"},
+}
+DEFAULT_NETWORKS = frozenset().union(*DEFAULT_ATTACHMENTS.values())
+
+
+def verify_topology(config, *, isolated_dmz):
+    require(set(config["services"]) == set(DEFAULT_ATTACHMENTS),
+            "Only the default services may run without the MCP profile")
+    require(set(config["networks"]) == DEFAULT_NETWORKS,
+            "Compose must define exactly dmz, internal and mcp-private")
+    for name in sorted(DEFAULT_NETWORKS):
+        network = config["networks"][name]
+        require(network.get("internal", False) is (isolated_dmz or name != "dmz"),
+                f"Invalid routing mode for {name}")
+    for name, expected in DEFAULT_ATTACHMENTS.items():
+        actual = set(config["services"][name].get("networks", []))
+        require(actual == expected, f"Invalid network attachment for {name}")
 
 
 def verify_offline_network(images):
-    """Check actual two-network isolation, routes, and container images."""
+    """Check actual network isolation, routes, and container images."""
     networks = {}
-    for name in ("internal", "dmz"):
+    for name in sorted(DEFAULT_NETWORKS):
         network_name = PROJECT + "_" + name
         network = json.loads(run(["docker", "network", "inspect", network_name]).stdout)[0]
         require(network["Internal"] and not network["EnableIPv6"],
-                "Offline test requires two internal IPv4-only networks")
+                f"Offline network {name} must be internal and IPv4-only")
         networks[name] = network_name
     for service, image in images.items():
         container_id = compose("ps", "-q", service).stdout.strip()
         container = json.loads(run(["docker", "inspect", container_id]).stdout)[0]
         require(container["Image"] == image["id"], "Running image differs from preflight")
         attachments = container["NetworkSettings"]["Networks"]
-        expected = {networks[name] for name in expected_networks(service)}
+        expected = {networks[name] for name in DEFAULT_ATTACHMENTS[service]}
         require(set(attachments) == expected, "Service has an unexpected network attachment")
         require(all(not item.get("GlobalIPv6Address") for item in attachments.values()),
                 "Unexpected IPv6 address")
@@ -211,16 +229,8 @@ def main():
             gateway_ports[0].get("host_ip") == "127.0.0.1" and
             gateway_ports[0].get("target") == 3107,
             "Only Gateway must publish one loopback port")
-    require(set(base_config["networks"]) == {"dmz", "internal"},
-            "Compose must define exactly DMZ and internal networks")
-    require(base_config["networks"]["internal"].get("internal") is True,
-            "Service network must have no external routing")
-    require(not base_config["networks"]["dmz"].get("internal", False),
-            "DMZ is an edge bridge network")
-    for name in base_config["services"]:
-        actual = set(base_config["services"][name].get("networks", []))
-        require(actual == expected_networks(name),
-                f"Invalid base network attachment for {name}")
+    verify_topology(base_config, isolated_dmz=False)
+    verify_topology(config, isolated_dmz=True)
     require(all(not service.get("ports") for service in config["services"].values()),
             "Test ports must not be published")
     require(all(not volume.get("external") and volume["name"].startswith(PROJECT + "_")
