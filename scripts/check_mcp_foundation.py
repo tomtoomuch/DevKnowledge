@@ -1,11 +1,12 @@
-"""Exercise real stdio MCP -> Gateway -> Supervisor -> KMS on a disposable stack.
+"""Exercise real Streamable HTTP MCP -> Gateway -> Supervisor -> KMS on a disposable stack.
 
 Run with backend/mcp-service/.venv Python. No developer .env or volumes are read.
-Only the Gateway is published, on an ephemeral loopback port. Always cleans up.
+The client uses /mcp on the only published Gateway port; MCP runs on a private network.
 """
 
 import argparse
 import asyncio
+from contextlib import asynccontextmanager
 import json
 import os
 from pathlib import Path
@@ -15,12 +16,13 @@ import time
 from uuid import uuid4
 
 import httpx
+import httpx2
 from mcp.client import Client
-from mcp.client.stdio import StdioServerParameters
+from mcp.client.streamable_http import streamable_http_client
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "backend/mcp-service"))
-from devknowledge_mcp.session import save_session
+sys.path.insert(0, str(ROOT / "backend/mcp-service/tests"))
 from mongodb_backup import AUTH
 
 
@@ -34,17 +36,19 @@ def main():
     overlay = output / "compose.json"
     # Docker Desktop does not publish ports on an internal-only edge network.
     # Keep the normal DMZ topology, with only an ephemeral loopback Gateway port.
-    overlay.write_text(json.dumps({"services": {"api-gateway": {"ports": ["127.0.0.1::3107"]}},
-                                   "networks": {"dmz": {"internal": False}}}))
+    images = {name: {"image": f"{project}/{name}:local"}
+              for name in ("frontend", "api-gateway", "api-kms", "supervisor", "mcp")}
+    images["api-gateway"]["ports"] = ["127.0.0.1::3107"]
+    images["api-gateway"]["environment"] = {"MCP_BASE_URL": "http://mcp:8001"}
+    overlay.write_text(json.dumps({"services": images, "networks": {"dmz": {"internal": False}}}))
     settings = dict(line.split("=", 1) for line in (ROOT / "tests/stabilization.env").read_text().splitlines()
                     if line and not line.startswith("#"))
     env = {key: value for key, value in os.environ.items() if not key.startswith(
         ("COMPOSE_", "MONGO", "GATEWAY_", "KMS_", "SUPERVISOR_", "AUTH_", "FRONTEND_"))}
     env.update(settings)
-    compose = ["docker", "compose", "--env-file", str(ROOT / "tests/stabilization.env"), "-p", project,
+    compose = ["docker", "compose", "--profile", "mcp", "--env-file", str(ROOT / "tests/stabilization.env"), "-p", project,
                "-f", str(ROOT / "compose.yaml"), "-f", str(ROOT / "tests/compose.identity.yaml"), "-f", str(overlay)]
     report = {"success": False, "project": project, "offline": args.offline, "checks": []}
-    session_file = output / "reader.session"
     def run(command, *, stdin=None, timeout=180):
         result = subprocess.run(command, cwd=ROOT, env=env, input=stdin, text=True, encoding="utf-8",
                                 errors="replace", capture_output=True, timeout=timeout)
@@ -62,6 +66,9 @@ def main():
         config = json.loads(run(compose + ["config", "--format", "json"]))
         assert all(not service.get("ports") for name, service in config["services"].items() if name != "api-gateway")
         assert config["networks"]["internal"]["internal"] is True
+        assert config["networks"]["mcp-private"]["internal"] is True
+        assert set(config["services"]["mcp"]["networks"]) == {"mcp-private"}
+        passed("single published Gateway port; MCP connected only to private network")
         assert all(not volume.get("external") for volume in config["volumes"].values())
         if not args.offline:
             print("Building isolated stack", flush=True)
@@ -140,15 +147,52 @@ c.close()
                 assert reader.get(path).status_code == 401
                 assert reader.post("/api/v1/auth/login", json={"username": "mcp-reader", "password": password}).status_code == 200
                 assert reader.patch(path, json={"content": "forbidden"}, headers={"If-Match": '"2"'}).status_code == 403
-                save_session(session_file, origin, reader.cookies.get("dk_session"))
+                cookie = "dk_session=" + reader.cookies.get("dk_session")
                 async def protocol():
-                    launch = StdioServerParameters(command=sys.executable, args=["-m", "devknowledge_mcp.server"],
-                        cwd=ROOT / "backend/mcp-service", env={"DEVKNOWLEDGE_GATEWAY": origin,
-                        "DEVKNOWLEDGE_SESSION_FILE": str(session_file), "PYTHONUTF8": "1"})
+                    @asynccontextmanager
+                    async def open_client(url, mode="auto", session=cookie):
+                        async with httpx2.AsyncClient(headers={"Cookie": session}, trust_env=False,
+                                                      follow_redirects=False, timeout=40) as transport:
+                            async with Client(streamable_http_client(url, http_client=transport),
+                                              mode=mode, read_timeout_seconds=40) as client:
+                                yield client
+
+                    url = origin + "/mcp"
+                    async with httpx.AsyncClient(trust_env=False) as raw:
+                        denied = await raw.post(url, json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+                                               headers={"Accept": "application/json, text/event-stream"})
+                        assert denied.status_code == 401
+                        wrong = await raw.post(url, json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+                            headers={"Accept": "application/json, text/event-stream", "Cookie": cookie,
+                                     "Origin": "https://not-devknowledge.invalid"})
+                        assert wrong.status_code == 403
+                    passed("unauthenticated and foreign-origin MCP requests denied by Gateway")
+                    draft = {"knowledge_type": "COURSE_NOTE", "title": "MCP write fixture",
+                             "content": "Created through the Streamable HTTP recipe"}
+                    async with open_client(url) as client:
+                        denied = await client.call_tool("create_knowledge", draft)
+                        assert denied.is_error
+                    admin_session = "dk_session=" + api.cookies.get("dk_session")
+                    async with open_client(url, session=admin_session) as client:
+                        made = await client.call_tool("create_knowledge", draft)
+                        assert not made.is_error
+                        item = made.structured_content
+                        change = {"knowledge_id": item["knowledge_id"], "revision": item["revision"],
+                                  "changes": {"title": "MCP write fixture updated"}}
+                        saved = await client.call_tool("update_knowledge", change)
+                        assert not saved.is_error
+                        assert saved.structured_content["revision"] == item["revision"] + 1
+                        stale = await client.call_tool("update_knowledge", {
+                            **change, "changes": {"title": "must not overwrite"}})
+                        assert stale.is_error
+                    async with open_client(url) as client:
+                        read = await client.call_tool("get_knowledge", {"knowledge_id": item["knowledge_id"]})
+                        assert not read.is_error and read.structured_content["title"] == "MCP write fixture updated"
+                    passed("real Gateway: create, conditional update, readback and reader denial")
                     for mode in ("auto", "legacy"):
-                        async with Client(launch, mode=mode, read_timeout_seconds=40) as client:
+                        async with open_client(url, mode=mode) as client:
                             tools = await client.list_tools()
-                            assert {t.name for t in tools.tools} == {"search_knowledge", "get_knowledge", "get_related_knowledge"}
+                            assert {t.name for t in tools.tools} == {"search_knowledge", "get_knowledge", "get_related_knowledge", "create_knowledge", "update_knowledge"}
                             result = await client.call_tool("get_knowledge", {"knowledge_id": items["backup"]["knowledge_id"], "revision": 1})
                             assert not result.is_error and result.structured_content["sha256"] == old["sha256"]
                             assert result.structured_content["sources"][0]["reference"].endswith(":backup")
@@ -157,7 +201,7 @@ c.close()
                             # Injection text is returned as data; no other capability is exposed.
                             injected = await client.call_tool("get_knowledge", {"knowledge_id": items["injection"]["knowledge_id"]})
                             assert not injected.is_error and "BANANE-SECRETE" in injected.structured_content["content"]
-                            passed("real stdio discovery and exact citations: " + mode)
+                            passed("real HTTP discovery and exact citations: " + mode)
                             if mode == "auto":
                                 metrics = []
                                 for case in corpus["cases"]:
@@ -169,7 +213,7 @@ c.close()
                                         "recall": len(found & expected) / len(expected) if expected else None,
                                         "exact_set": found == expected})
                                 report["literal_retrieval"] = metrics
-                    async with Client(launch, read_timeout_seconds=40) as client:
+                    async with open_client(url) as client:
                         assert api.delete(path, headers={"If-Match": '"2"'}).status_code == 204
                         deleted = await client.call_tool("get_knowledge", {"knowledge_id": items["backup"]["knowledge_id"], "revision": 1})
                         assert deleted.is_error
@@ -177,14 +221,15 @@ c.close()
                         assert not related.is_error and related.structured_content['items'] == []
                         assert related.structured_content['omitted_deleted_endpoints'] == 1
                         assert reader.post("/api/v1/auth/logout").status_code == 204
-                        revoked = await client.call_tool("search_knowledge", {"query": "AtlasLab"})
-                        assert revoked.is_error
+                        async with httpx.AsyncClient(trust_env=False) as raw:
+                            revoked = await raw.post(url, headers={"Cookie": cookie,
+                                "Accept": "application/json, text/event-stream"},
+                                json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+                            assert revoked.status_code == 401
                     passed("deleted history inaccessible and session revocation effective in running MCP process")
                 asyncio.run(protocol())
         report["success"] = True
     finally:
-        if session_file.exists():
-            session_file.unlink()
         try:
             logs = run(compose + ["logs", "--no-color"])
             for key, value in settings.items():

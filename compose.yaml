@@ -20,6 +20,7 @@ services:
       GATEWAY_HOST: "0.0.0.0"
       GATEWAY_PORT: ${GATEWAY_PORT:-3000}
       KMS_BASE_URL: http://api-kms:8000
+      MCP_BASE_URL: ${MCP_BASE_URL:-}
       KMS_TIMEOUT_MS: ${KMS_TIMEOUT_MS:-10000}
       GATEWAY_PUBLIC_SCHEME: ${GATEWAY_PUBLIC_SCHEME:-http}
       AUTH_MODE: required
@@ -37,6 +38,7 @@ services:
     networks:
       - dmz
       - internal
+      - mcp-private
     depends_on:
       api-kms:
         condition: service_healthy
@@ -55,6 +57,18 @@ services:
       timeout: 5s
       retries: 3
       start_period: 10s
+    restart: unless-stopped
+
+  mcp:
+    profiles: ["mcp"]
+    image: devknowledge-mcp:local
+    build:
+      context: ./backend/mcp-service
+    environment:
+      DEVKNOWLEDGE_GATEWAY: http://api-gateway:${GATEWAY_PORT:-3000}
+      DEVKNOWLEDGE_MCP_PRIVATE: "true"
+    networks:
+      - mcp-private
     restart: unless-stopped
 
   api-kms:
@@ -185,6 +199,9 @@ networks:
   # It is Compose-managed and NOT an existing/public Docker external network.
   dmz:
     driver: bridge
+  mcp-private:
+    driver: bridge
+    internal: true
   # KMS, MongoDB and Supervisor have no route to the external Internet.
   internal:
     driver: bridge

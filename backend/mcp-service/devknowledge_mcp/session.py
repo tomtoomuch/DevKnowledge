@@ -1,56 +1,30 @@
-"""One local session file per MCP client; Windows DPAPI / owner-only POSIX file."""
+"""Session identity is extracted from the current HTTP request, never disk."""
 
-import json
-import os
-from pathlib import Path
 import re
-import stat
 from urllib.parse import urlsplit
 
 
 def gateway_origin(value: str) -> str:
     parsed = urlsplit(value)
-    if (parsed.scheme not in {"http", "https"} or parsed.hostname not in {"127.0.0.1", "::1"}
+    if (parsed.scheme not in {"http", "https"} or parsed.hostname not in {"127.0.0.1", "::1", "api-gateway"}
             or parsed.username or parsed.password or parsed.path not in {"", "/"}
             or parsed.query or parsed.fragment or not parsed.port):
-        raise ValueError("Gateway must be a loopback HTTP(S) origin with an explicit port")
+        raise ValueError("Gateway must be the fixed Compose service or a loopback HTTP(S) origin with an explicit port")
     return value.rstrip("/")
 
 
-def save_session(path: Path, origin: str, token: str) -> None:
-    data = json.dumps({"gateway": gateway_origin(origin), "token": token}).encode()
-    if not re.fullmatch(r"[0-9a-f]{64}", token):
-        raise ValueError("Invalid session")
-    if os.name == "nt":
-        import win32crypt
-        data = b"DPAPI\n" + win32crypt.CryptProtectData(data, "DevKnowledge MCP", None, None, None, 1)
-    else:
-        data = b"LOCAL\n" + data
-    # Refuse to overwrite an existing credential (including symlinks).
-    fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-    with os.fdopen(fd, "wb") as handle:
-        handle.write(data)
+def session_cookie(headers: list[str]) -> str | None:
+    """Accept exactly one canonical DevKnowledge session, as the Gateway does."""
+    found = [part.strip() for header in headers for part in header.split(";")
+             if part.strip().startswith("dk_session=")]
+    return found[0] if len(found) == 1 and re.fullmatch(r"dk_session=[0-9a-f]{64}", found[0]) else None
 
 
-def load_session(path: Path, origin: str) -> str:
+def current_session() -> str | None:
+    # FastMCP obtains the actual request context; never use the MCP session ID
+    # or parameters supplied by an LLM as the identity.
+    from fastmcp.server.dependencies import get_http_request
     try:
-        if path.is_symlink() or path.stat().st_size > 16384:
-            raise ValueError
-        if os.name != "nt" and (path.stat().st_uid != os.getuid() or stat.S_IMODE(path.stat().st_mode) & 0o077):
-            raise ValueError
-        data = path.read_bytes()
-        if os.name == "nt":
-            import win32crypt
-            if not data.startswith(b"DPAPI\n"):
-                raise ValueError
-            data = win32crypt.CryptUnprotectData(data[6:], None, None, None, 1)[1]
-        else:
-            if not data.startswith(b"LOCAL\n"):
-                raise ValueError
-            data = data[6:]
-        payload = json.loads(data)
-        if payload["gateway"] != gateway_origin(origin) or not re.fullmatch(r"[0-9a-f]{64}", payload["token"]):
-            raise ValueError
-        return payload["token"]
-    except Exception:
-        raise ValueError("Session file missing or invalid; run the local login command") from None
+        return session_cookie(get_http_request().headers.getlist("cookie"))
+    except RuntimeError:
+        return None

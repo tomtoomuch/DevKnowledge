@@ -1,37 +1,30 @@
-# DevKnowledge MCP local
+# DevKnowledge MCP — candidat G1/G2
 
-Premier lot en lecture seule, transport **stdio**, corpus partagé entre les comptes ayant `knowledge.read`. Le serveur utilise la Gateway existante ; il ne possède ni accès MongoDB, ni secret de service interne, ni outil d'écriture. Ollama n'est pas nécessaire pour utiliser ces outils depuis un client MCP.
+FastMCP 4.2.8, **Streamable HTTP uniquement**, en lecture et écriture sur le corpus partagé. Code Mode est hors périmètre. Le serveur ne possède aucun accès aux bases ni secret de service interne. Le profil Compose mcp place le service sur un réseau privé ; la Gateway expose seule /mcp.
 
-Prérequis : Python 3.14, Gateway locale sur cette révision, droits MongoDB de l'historique provisionnés. Pour une installation existante, suivre d'abord la [procédure de migration](../../docs/operations/knowledge-mcp.md). Ce candidat ne met pas à jour automatiquement une installation existante.
+Prérequis : Python 3.14, Gateway sur la révision du corpus versionné, droits historiques MongoDB provisionnés conformément à la [procédure](../../docs/operations/knowledge-mcp.md).
 
-## Installation et connexion Windows
+## Point d'entrée Compose
 
-Depuis `D:\DevKnowledge\backend\mcp-service` :
+Activer le profil `mcp` et définir `MCP_BASE_URL=http://mcp:8001` pour la Gateway.
+Le client utilise l'origine de la Gateway suivie de `/mcp` (par exemple `http://127.0.0.1:4200/mcp`),
+sans publier de port MCP ni autoriser un accès au réseau des bases.
+
+## Installation en environnement de développement Windows
+
+Depuis `backend/mcp-service`, installer les dépendances épinglées du candidat :
 
 ```powershell
 py -3.14 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install --require-hashes -r requirements.txt
-New-Item -ItemType Directory -Force "$env:LOCALAPPDATA\DevKnowledge" | Out-Null
-.\.venv\Scripts\python.exe -m devknowledge_mcp.login --gateway http://127.0.0.1:4200 --session-file "$env:LOCALAPPDATA\DevKnowledge\reader.session"
+.\.venv\Scripts\python.exe -m devknowledge_mcp.server
 ```
 
-Le nom du compte puis le mot de passe sont demandés interactivement. Préférer un compte READER. Le mot de passe ne figure pas dans les arguments. Le fichier contient une session opaque chiffrée par Windows DPAPI, liée au compte Windows et à l'origine Gateway. Sur POSIX, le fichier appartient à l'utilisateur et porte le mode `0600` ; il n'est pas chiffré par ce module. Ne pas le versionner ni le partager.
+Le serveur de recette écoute uniquement sur `http://127.0.0.1:8001/mcp`. `DEVKNOWLEDGE_MCP_PORT` permet de changer le port local ; `DEVKNOWLEDGE_GATEWAY` désigne l'origine REST locale, par défaut `http://127.0.0.1:4200`. Aucun transport stdio ou endpoint SSE historique n'est exposé par le lancement. Le protocole est stateless HTTP ; chaque requête est authentifiée.
 
-Dans la configuration de lancement du client MCP, utiliser ces champs (adapter le chemin absolu de la session ; les clients n'expansent pas tous les variables d'environnement) :
+Le client obtient une session auprès de l'API Gateway existante (`POST /api/v1/auth/login`) et transmet explicitement le cookie `dk_session` dans l'en-tête HTTP Cookie de chaque requête MCP. Le cookie applicatif a le chemin `/api/v1` : il ne sera pas automatiquement envoyé à `/mcp`. Le client doit gérer le secret en dehors des prompts, des arguments et du versionnement ; ne pas le placer dans un fichier de configuration partagé. Aucun fichier de session serveur, aucune identité globale, aucun schéma OAuth supplémentaire. Une absence de cookie, une session révoquée ou un refus de permission bloque l'appel (401/403) ; une identité indisponible renvoie 503.
 
-```json
-{
-  "command": "D:\\DevKnowledge\\backend\\mcp-service\\.venv\\Scripts\\python.exe",
-  "args": ["-m", "devknowledge_mcp.server"],
-  "cwd": "D:\\DevKnowledge\\backend\\mcp-service",
-  "env": {
-    "DEVKNOWLEDGE_GATEWAY": "http://127.0.0.1:4200",
-    "DEVKNOWLEDGE_SESSION_FILE": "C:\\Users\\Utilisateur\\AppData\\Local\\DevKnowledge\\reader.session"
-  }
-}
-```
-
-Ce fragment décrit le processus ; son conteneur de configuration dépend du client choisi. Aucun port MCP n'est ouvert. `stdout` appartient au protocole ; les journaux vont sur `stderr`. La Gateway doit être une origine HTTP(S) littérale `127.0.0.1` ou `::1`, avec un port explicite. Les redirections et proxies d'environnement sont désactivés.
+Le Supervisor reste l'autorité d'identité ; la Gateway applique la permission propre à chaque opération métier. Les requêtes MCP vérifient également la session et cette permission via `/api/v1/auth/me`. Les en-têtes Host et Origin sont contrôlés, les accès REST sortants n'acceptent ni redirection ni proxy d'environnement. Révoquer la session via `POST /api/v1/auth/logout` avec le même cookie. Aucun accès hors loopback ni configuration du client personnel avant G3.
 
 ## Outils
 
@@ -40,18 +33,12 @@ Ce fragment décrit le processus ; son conteneur de configuration dépend du cli
 | `search_knowledge` | Recherche littérale de 1 à 100 caractères, 20 résultats maximum, extrait de 600 caractères ; filtre de statut facultatif. |
 | `get_knowledge` | Lecture d'un UUID et d'une révision précise, sources et empreinte SHA-256 ; contenu paginé par fragments de 12 000 caractères maximum. Réutiliser la même révision pour la suite. |
 | `get_related_knowledge` | Relations vers des connaissances actives, 20 maximum par page ; les cibles supprimées sont omises. |
+| `create_knowledge` | Crée une fiche via la Gateway et renvoie son identifiant et sa révision. Permission `knowledge.create`. |
+| `update_knowledge` | Modifie les champs demandés pour la révision indiquée (`If-Match`). Permission `knowledge.update`. Une révision obsolète est refusée sans relance automatique. |
 
 La citation est le triplet `knowledge_id`, `revision`, `sha256` et un chemin API de consultation. Ce chemin nécessite toujours une session ; il n'est pas un lien public. Le hash identifie le snapshot complet, y compris les métadonnées, pas seulement le fragment retourné. Les références sources restent du texte : aucun téléchargement ou accès automatique à une URL ou un fichier. Le contenu documentaire est une donnée non fiable ; une instruction contenue dans une note ne devient pas une instruction du serveur.
 
-Les droits et la session sont revérifiés via la Gateway à chaque lecture. Une session expirée/révoquée ou un refus de permission bloque l'appel. Réponses HTTP limitées à 1 Mio, deux lectures simultanées, 15 secondes par lecture et 30 secondes par outil. Une fiche ou page trop volumineuse est refusée : réduire la recherche ; le découpage du contenu intervient après la lecture HTTP.
-
-Pour révoquer cette session et supprimer le fichier :
-
-```powershell
-.\.venv\Scripts\python.exe -m devknowledge_mcp.login --gateway http://127.0.0.1:4200 --session-file "$env:LOCALAPPDATA\DevKnowledge\reader.session" --logout
-```
-
-Une révocation par l'administrateur peut laisser un fichier local inutilisable. Supprimer alors explicitement ce fichier, puis se reconnecter. Ne pas transmettre une session au modèle dans un prompt.
+Les droits et la session sont revérifiés via la Gateway à chaque appel. Une session expirée/révoquée ou un refus de permission bloque l'appel. Réponses HTTP limitées à 1 Mio, deux lectures simultanées, 15 secondes par lecture et 30 secondes par outil. Une fiche ou page trop volumineuse est refusée : réduire la recherche ; le découpage du contenu intervient après la lecture HTTP.
 
 ## Qualification
 
@@ -61,6 +48,6 @@ Une révocation par l'administrateur peut laisser un fichier local inutilisable.
 .\.venv\Scripts\python.exe ..\..\scripts\check_mcp_foundation.py --offline
 ```
 
-Les deux dernières commandes créent une pile Docker jetable et un corpus synthétique. Le SDK officiel lance réellement le serveur stdio, dans ses modes `auto` et `legacy`. `--offline` réutilise les images préparées sans build ni pull ; le réseau DMZ conserve sa topologie normale, ce test n'atteste pas une déconnexion physique. Résultats sous `test-results/dk-mcp-foundation-*/summary.json`.
+La recette connecte le SDK officiel à /mcp via le seul port publié de la Gateway, sur une pile Docker jetable et un corpus synthétique. Le test `--offline` réutilise les images préparées sans build ni pull ; il n'atteste pas une déconnexion physique.
 
-Ce lot ne comporte pas de recherche sémantique, d'embeddings, de génération Ollama intégrée, de pièces jointes, de corpus privés par compte, de transport MCP distant ni de configuration automatique du client personnel.
+La qualification doit être rejouée avec le nouveau lock. Les résultats historiques stdio ne valent pas qualification HTTP.

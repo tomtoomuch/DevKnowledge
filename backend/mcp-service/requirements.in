@@ -1,3 +1,7 @@
-mcp>=2,<3
+fastmcp==4.2.8
+# SDK and httpx2 are used directly by the independent wire-protocol recipe.
+mcp>=2.3,<3
+httpx2>=2.5
 httpx>=0.28,<1
-pywin32>=312; sys_platform == "win32"
+uvicorn>=0.35
+starlette>=1.0.1

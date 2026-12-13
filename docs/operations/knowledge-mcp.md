@@ -1,6 +1,6 @@
 # Sources, historique et MCP — exploitation du premier lot
 
-État : candidat local du 1er décembre 2026, branche `codex/knowledge-mcp-foundation`, basé sur `chat` `337d0c0`. Le choix utilisateur est un client local stdio et le corpus partagé actuel.
+État : candidat local du 1er décembre 2026, branche `codex/knowledge-mcp-foundation`, basé sur `chat` `337d0c0`. Le choix historique était un client local stdio et le corpus partagé actuel. La migration G1/G2 cible FastMCP 4.2.8 et Streamable HTTP uniquement ; consulter le guide MCP actuel.
 
 ## Données et contrat
 
@@ -28,6 +28,6 @@ Sur volume neuf, le provisionnement initial inclut les droits d'historique. Ne j
 
 `tests/ai/corpus.json` contient 12 documents entièrement synthétiques et 24 cas : citations, statuts, contradictions, absence de réponse, reformulations et injection documentaire. La recette MCP mesure la recherche littérale. Elle ne mesure pas un RAG.
 
-`scripts/probe_ollama.py --model <modèle-déjà-installé> --models-dir <stockage-existant>` lance un serveur séparé sur loopback, cloud désactivé, sans pull ni modification des modèles. À exécuter avec le Python du venv MCP (pywin32 sur Windows). Un seul modèle, contexte 4096, une génération simultanée, sortie bornée et délai 90 secondes par défaut. Il fournit explicitement du contexte synthétique au modèle ; ses vérifications de mots-clés et de citations sont indicatives. Les rapports distinguent transport, format, abstention et contenu. La recette stoppe ses propres processus.
+`scripts/probe_ollama.py --model <modèle-déjà-installé> --models-dir <stockage-existant>` lance un serveur séparé sur loopback, cloud désactivé, sans pull ni modification des modèles. À exécuter avec le Python du venv MCP. Un seul modèle, contexte 4096, une génération simultanée, sortie bornée et délai 90 secondes par défaut. Il fournit explicitement du contexte synthétique au modèle ; ses vérifications de mots-clés et de citations sont indicatives. Les rapports distinguent transport, format, abstention et contenu. La recette stoppe ses propres processus.
 
 Les essais actuels ne désignent pas encore un modèle de production. Avant intégration : retenir un digest précis sur des réponses valides/citées, mesurer latence à froid/à chaud et VRAM, puis tester le chemin recherche → contexte autorisé → réponse. Un index sémantique doit être reconstructible, lié à la révision/hash, et invalidé à la modification ou suppression. MongoDB reste la source de vérité.
