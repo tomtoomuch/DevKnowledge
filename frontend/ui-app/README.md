@@ -1,6 +1,6 @@
 # Frontend Angular — DevKnowledge
 
-Interface locale du CRUD de connaissances. Le navigateur communique
+Interface locale du CRUD de connaissances, de la consultation des révisions et de l'import optionnel de sources. Le navigateur communique
 uniquement avec la Gateway Express. L'authentification locale est obligatoire
 en exploitation. Le Superviseur porte les comptes et sessions ; le KMS vérifie les jetons internes et leurs permissions.
 
@@ -100,9 +100,7 @@ la modification du type réinitialise les détails incompatibles.
 Le catalogue `knowledge_types` est initialisé séparément et accessible en lecture
 via la Gateway sur `GET /api/v1/knowledge-types`. Il ne s'agit pas de huit
 collections métier distinctes : le modèle logique 3NF est projeté dans un
-sous-document MongoDB atomique. Les entités liées (étapes, modules de cours,
-dépendances, technologies, sources), pièces jointes, historique, preuves RNCP
-et assistant RAG restent à développer.
+sous-document MongoDB atomique. Les technologies, relations, sources déclaratives et l'historique des révisions sont intégrés. Les autres entités liées (étapes, modules de cours, dépendances détaillées), pièces jointes, preuves RNCP et assistant RAG restent à développer. Voir [historique KMS](../../docs/operations/knowledge-history.md).
 
 Le lot tags (itération 7, PR #9) ajoute le catalogue `tags` et son association
 à `knowledge_items.tag_ids`. Les identifiants sont conservés lors des changements
@@ -213,6 +211,10 @@ de ses nœuds reste physiquement stockée pour la traçabilité ;
 la liste de relations exige une fiche de départ active. Une politique
 de purge ou d'archivage des liens reste à définir.
 
+## Import de sources (optionnel)
+
+Avec `compose.ingest.yaml`, l'écran **Import de sources** appelle `/api/v1/sources` et `/api/v1/ingestions` via la Gateway. Le compte autorisé par `knowledge.create` peut lancer un travail sur `inbox` ; la consultation exige `knowledge.read` et porte sur les travaux du compte courant. L'interface ne permet pas de choisir un chemin hôte. Un service non activé est signalé, sans fausse confirmation d'import. Voir [guide ingestion](../../backend/knowledge-ingest/README.md).
+
 ## Recette manuelle
 
 1. Créer une connaissance, choisir l'un des huit types et enregistrer.
@@ -231,9 +233,10 @@ de purge ou d'archivage des liens reste à définir.
 
 Une fois connecté en tant qu'ADMIN, utiliser **Utilisateurs** dans la barre
 latérale (ou **Gestion des utilisateurs** dans l'en-tête sur mobile).
-La page permet de consulter les 100 premiers utilisateurs et leurs rôles,
-puis de créer un nouveau compte local avec un rôle initial parmi
-READER, EDITOR et ADMIN. Aucun mot de passe n'est affiché ou sauvegardé
-par Angular, et le formulaire vide ses champs secrets après l'envoi.
-La modification des rôles, les réinitialisations de mot de passe et la
-révocation globale restent hors périmètre.
+La page permet de consulter les utilisateurs et leurs rôles avec pagination,
+créer un compte, modifier son nom, ses rôles et son statut, réinitialiser son
+mot de passe et effectuer une suppression logique, sous réserve des droits et
+des garde-fous du Superviseur. Les mises à jour utilisent la révision du compte.
+Les rôles disponibles sont READER, EDITOR et ADMIN. Aucun mot de passe n'est
+affiché ou sauvegardé par Angular ; les formulaires vident leurs champs secrets.
+Les opérations d'administration restent contrôlées côté serveur.

@@ -2,15 +2,15 @@
 
 Assistant personnel de gestion des connaissances, conçu pour fonctionner localement : Gateway Express, KMS FastAPI et MongoDB 8, orchestrés avec Docker Compose.
 
-## État du projet (1er décembre 2026)
+## État du projet (14 décembre 2026)
 
 La branche `chat` comprend le CRUD des connaissances, les huit spécialisations métier, la recherche textuelle et les favoris, les tags, les technologies/versions, les relations et les comptes locaux avec RBAC. Angular fournit les écrans correspondants. La Gateway reste l'unique point d'entrée. La migration DOC-41 est intégrée via la [PR #22](https://github.com/tomtoomuch/DevKnowledge/pull/22) : le Superviseur porte l'identité et le KMS reçoit uniquement des jetons internes pour les opérations métier.
 
-La base de ce lot est `chat` `337d0c0`, promue vers `dev` par la [PR #28](https://github.com/tomtoomuch/DevKnowledge/pull/28). `dev` `429990d` et le tag `recette-2026-11-30` portent le même arbre. La CI #179 a réussi ses six jobs sur cette baseline ; cette preuve ne qualifie pas automatiquement le nouveau lot.
+La baseline du 30 novembre (`chat` à l'époque : `337d0c0`) a été promue vers `dev` `429990d` par la [PR #28](https://github.com/tomtoomuch/DevKnowledge/pull/28) et identifiée par le tag `recette-2026-11-30` (CI #179 : six jobs réussis). Au 14 décembre, `chat` contient neuf commits supplémentaires par rapport à `dev` ; son dernier commit fonctionnel `0d83490` (ingestion) a réussi les huit jobs de la [CI #182](https://github.com/tomtoomuch/DevKnowledge/actions/runs/49240962908), dont FastMCP et la recette d'ingestion via MCP. Ces résultats ne prouvent pas l'activation d'une installation existante ni la promotion vers `dev`. Voir l'[architecture](docs/architecture/architecture-globale.md) et la [feuille de route](docs/roadmap.md).
 
 **Import de sources (optionnel)** : [guide du conteneur d’ingestion](backend/knowledge-ingest/README.md), écran Angular et outils FastMCP sur le même Gateway.
 
-Le lot actif sur `chat` conserve les sources, l'historique et leur consultation Angular. FastMCP 4.2.8 remplace le socle historique archivé sur `archive/mcp-stdio`. Les cinq outils passent par `/mcp` en Streamable HTTP, sans port hôte supplémentaire. Voir le [guide MCP](backend/mcp-service/README.md) et la [migration MongoDB](docs/operations/knowledge-history.md). L'installation existante et Ollama/RAG ne sont pas modifiés.
+Le lot actif sur `chat` conserve les sources, l'historique et leur consultation Angular. FastMCP 4.2.8 remplace le socle historique archivé sur `archive/mcp-stdio`. Cinq outils de connaissance et deux outils d'ingestion (si l'overlay est activé) passent par `/mcp` en Streamable HTTP, sans port hôte supplémentaire. Voir le [guide MCP](backend/mcp-service/README.md) et la [migration MongoDB](docs/operations/knowledge-history.md). Sur installation existante, la migration des droits d'historique est obligatoire avant activation ; l'ingestion ne modifie pas les fiches du KMS. Ollama/RAG restent à raccorder.
 
 L'[ADR-005](docs/decisions/ADR-005-strategie-stockage.md) retient PostgreSQL pour le métier relationnel, MongoDB pour les métadonnées et futurs usages IA, SQLite pour les métriques. La fondation RNCP et son API optionnelle sont intégrées via la PR #19 ; la PR #23 et DOC-43 restent à traiter avant son activation réelle. Les données actuelles restent dans MongoDB. Pièces jointes, embeddings et génération RAG restent à développer.
 
@@ -39,7 +39,7 @@ Le MLD v0.2 décrit **56 tables logiques candidates**, et non 56 tables/collecti
 L'interface Angular est accessible via **le Gateway Express** sur http://127.0.0.1:4200
 après le lancement Compose (`FRONTEND_PORT` configure le port hôte du Gateway).
 Le Gateway relaie les pages et fichiers JavaScript/CSS vers Nginx **interne** ;
-les API `/api/v1/*` sont relayées par le Gateway vers le KMS. Nginx refuse
+les API `/api/v1/*` sont relayées par le Gateway vers le service concerné (KMS, Superviseur ou ingestion optionnelle). Nginx refuse
 tout accès à `/api/` pour éviter un second chemin applicatif.
 
 La liste, la recherche textuelle et les filtres type/statut/favoris
@@ -138,10 +138,10 @@ docker compose -f compose.yaml up -d --build
 docker compose -f compose.yaml ps
 ```
 
-Le dépôt est composé de quatre images applicatives, chacune avec son
+Le socle est composé de quatre images applicatives, chacune avec son
 `Dockerfile` : `frontend/ui-app/Dockerfile`, `backend/api-gateway/Dockerfile`,
 `backend/knowledge-service/Dockerfile` et
-`backend/supervisor/Dockerfile`. **Il n'existe pas de
+`backend/supervisor/Dockerfile`. Deux images optionnelles s'y ajoutent : `backend/mcp-service/Dockerfile` (profil `mcp`) et `backend/knowledge-ingest/Dockerfile` (overlay `compose.ingest.yaml`). **Il n'existe pas de
 Dockerfile à la racine : utiliser Docker Compose, et non
 `docker build .`.** Le script de vérification examine les chemins
 effectivement calculés par Compose avant toute construction.
@@ -234,10 +234,10 @@ Navigateur --> Gateway Express --dmz--> Frontend/Nginx (pages et assets)
 ```
 
 Le réseau `dmz` est un bridge Docker géré par Compose ; le réseau
-`internal` est isolé (`internal: true`). Seul le Gateway publie un
+`internal` est isolé (`internal: true`). `mcp-private` est également déclaré dans le Compose standard, et `ingest-private` dans l'overlay d'ingestion. Seul le Gateway publie un
 port lié à localhost. Les APIs des microservices rejettent les pairs
 non autorisés grâce à des contrôles d'adresses IP internes, solution
-complémentaire à la clé Gateway/Superviseur et aux jetons signés Gateway/KMS.
+complémentaire à la clé Gateway/Superviseur et aux jetons internes signés par le Superviseur pour le KMS.
 
 Voir [monitoring](docs/operations/monitoring.md) et
 [authentification et ports](docs/operations/auth-gateway.md).

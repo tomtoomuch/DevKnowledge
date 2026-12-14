@@ -34,8 +34,7 @@ sans tomber dans la page Angular.
 Nginx reste privé, relié exclusivement à `dmz`, et rejette `/api/`.
 L'interface Angular utilise uniquement des URL relatives
 `/api/v1/*` vers le Gateway. Les autres microservices n'ont aucun
-port publié sur l'hôte. La Gateway est seule à posséder les deux
-interfaces réseau `dmz` et `internal`.
+port publié sur l'hôte. La Gateway est seule à relier `dmz` et `internal`. Le Compose standard déclare également `mcp-private` (réseau interne), et l'overlay d'ingestion ajoute `ingest-private` (réseau interne). Ces liaisons optionnelles ne créent aucun port hôte supplémentaire.
 
 Le KMS et le Supervisor ont leurs gardes provisoires de pairs réseau :
 sur `/api/v1`, KMS n'accepte que la Gateway ; ses sondes
@@ -52,6 +51,11 @@ l'adresse du pair : ils ne prouvent **pas** l'identité cryptographique
 du service appelant et ne protègent pas contre un conteneur compromis
 ayant des privilèges réseau élevés. Le circuit d'identité utilise également une clé partagée Gateway/Superviseur et des jetons HS256 émis par le Superviseur pour le KMS. Les gardes échouent de
 façon sécurisée si la résolution DNS interne échoue.
+
+## Relais optionnels MCP et ingestion
+
+- Profil `mcp` : `MCP_BASE_URL=http://mcp:8001`, route `/mcp` en Streamable HTTP. FastMCP communique avec la Gateway sur `mcp-private`, sans accès direct aux bases. Les permissions sont revérifiées via la Gateway ; voir [contrat MCP](../../backend/mcp-service/README.md).
+- Overlay `compose.ingest.yaml` : la Gateway communique avec `knowledge-ingest:8010` sur `ingest-private`. Les routes `/api/v1/sources`, `/api/v1/ingestions` et `/api/v1/ingestions/{job_id}` contrôlent l'identité et les droits ; les travaux sont propres à leur utilisateur. L'overlay ajoute aussi deux outils si le profil MCP est activé. Le flux `/index-feed` est interne et n'est pas relayé publiquement ; voir [contrat ingestion](../../backend/knowledge-ingest/README.md).
 
 ## Authentification et autorisation
 
@@ -105,7 +109,7 @@ docker compose --env-file .env ps
 
 Dans `ps`, **seule la Gateway** présente un port hôte lié à
 `127.0.0.1` (4200 vers 3000 par défaut).
-Frontend, KMS, MongoDB et Supervisor n'ont aucun port publié.
+Frontend, KMS, MongoDB, Supervisor et les services optionnels MCP et ingestion n'ont aucun port publié.
 Pour inspecter un service de manière autorisée, employer
 `docker compose exec` sur son conteneur ; ne pas publier directement
 ses ports. L'ancienne superposition `compose.debug.yaml` de
