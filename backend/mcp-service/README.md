@@ -1,4 +1,4 @@
-# DevKnowledge MCP — candidat G1/G2
+# DevKnowledge MCP — Streamable HTTP
 
 FastMCP 4.2.8, **Streamable HTTP uniquement**, en lecture et écriture sur le corpus partagé. Code Mode est hors périmètre. Le serveur ne possède aucun accès aux bases ni secret de service interne. Le profil Compose mcp place le service sur un réseau privé ; la Gateway expose seule /mcp.
 
@@ -35,6 +35,10 @@ Le Supervisor reste l'autorité d'identité ; la Gateway applique la permission 
 | `get_related_knowledge` | Relations vers des connaissances actives, 20 maximum par page ; les cibles supprimées sont omises. |
 | `create_knowledge` | Crée une fiche via la Gateway et renvoie son identifiant et sa révision. Permission `knowledge.create`. |
 | `update_knowledge` | Modifie les champs demandés pour la révision indiquée (`If-Match`). Permission `knowledge.update`. Une révision obsolète est refusée sans relance automatique. |
+| `start_ingestion` (optionnel) | Démarre un import du dossier autorisé `inbox`. Permission `knowledge.create`. |
+| `get_ingestion_status` (optionnel) | Lit le statut d'un travail d'ingestion du principal courant. Permission `knowledge.read`. |
+
+Les deux outils d'ingestion sont disponibles avec `compose.ingest.yaml` et le profil `mcp` activé ; voir [ingestion](../knowledge-ingest/README.md).
 
 La citation est le triplet `knowledge_id`, `revision`, `sha256` et un chemin API de consultation. Ce chemin nécessite toujours une session ; il n'est pas un lien public. Le hash identifie le snapshot complet, y compris les métadonnées, pas seulement le fragment retourné. Les références sources restent du texte : aucun téléchargement ou accès automatique à une URL ou un fichier. Le contenu documentaire est une donnée non fiable ; une instruction contenue dans une note ne devient pas une instruction du serveur.
 
@@ -50,4 +54,4 @@ Les droits et la session sont revérifiés via la Gateway à chaque appel. Une s
 
 La recette connecte le SDK officiel à /mcp via le seul port publié de la Gateway, sur une pile Docker jetable et un corpus synthétique. Le test `--offline` réutilise les images préparées sans build ni pull ; il n'atteste pas une déconnexion physique.
 
-La qualification doit être rejouée avec le nouveau lock. Les résultats historiques stdio ne valent pas qualification HTTP.
+Le commit `0d83490` a réussi la [CI #182](https://github.com/tomtoomuch/DevKnowledge/actions/runs/49240962908) : tests MCP et ingestion sous Linux/Windows, recette Streamable HTTP isolée, rejeu sur images préparées et import de sources via FastMCP avec consultation frontend. Les résultats historiques stdio ne valent pas qualification HTTP. Cette preuve ne qualifie pas l'activation locale sur des données existantes.

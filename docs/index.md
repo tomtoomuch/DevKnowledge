@@ -5,9 +5,12 @@
 - [[operations/identity-migration|Migration identité DOC-41 : procédure de bascule et récupération D036/D037]]
 - [[iterations/identity-migration-2026-11-24|Qualification de la migration identité — 24 novembre 2026]]
 
-État du code et limites au 1er décembre 2026 : [[roadmap]]. Les rapports datés ci-dessous conservent leurs preuves historiques.
+État du code et limites au 14 décembre 2026 : [[roadmap]]. [[architecture/architecture-globale]] distingue les composants implémentés des objectifs futurs. Les rapports datés ci-dessous conservent leurs preuves historiques.
 
 - [[operations/knowledge-history|Sources et historique des connaissances : exploitation et migration]]
+- [FastMCP HTTP : guide et outils](../backend/mcp-service/README.md)
+- [Knowledge Ingest : formats, activation, Angular, MCP et flux RAG](../backend/knowledge-ingest/README.md)
+- [CI #182 du dernier commit fonctionnel de chat](https://github.com/tomtoomuch/DevKnowledge/actions/runs/49240962908)
 
 - [Suivi des tickets Linear DOC](https://linear.app/documentation-perso/team/DOC/all)
 - [[iterations/issue-16-supervisor-session-store|Reprise des sessions du Superviseur — PR #21]]
@@ -18,7 +21,6 @@
 - [[iterations/validation-gateway-2026-11-09|Validation STAB-06 — Gateway vers KMS]]
 - [[iterations/point-avancement-2026-11-04|Point d'avancement — 4 novembre 2026]]
 - [[iterations/iteration-2-stabilisation|Itération 2 — Plan de stabilisation à réaliser ensemble]]
-- [[roadmap|Feuille de route actualisée]]
 - [[operations/mongodb-bootstrap|MongoDB : provisionnement et smoke test isolé]]
 
 - [[operations/backup-restore|Sauvegarde locale et restauration isolée]]
@@ -35,7 +37,7 @@
 - [[architecture/kms-knowledge-crud|KMS : architecture, contrat CRUD et vérification manuelle]]
 - [[iterations/iteration-1-kms-crud|Itération 1 : livraison et résultats historiques des tests]]
 - [[DevKnowledge_MLD_3NF_v0.2|Modèle logique candidat 3NF — 56 tables, non intégralement implémentées]]
-- [[architecture/architecture-globale|Architecture globale cible]]
+- [[architecture/architecture-globale|Architecture implémentée et cible distincte]]
 
 ## Décisions
 
