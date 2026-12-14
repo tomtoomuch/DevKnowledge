@@ -1,6 +1,7 @@
 const express = require("express");
 const { createKmsProxy } = require("./kms-proxy");
 const { createMcpProxy } = require("./mcp-proxy");
+const { createIngestProxy } = require("./ingest-proxy");
 const { sessionCookie, permissionFor, validPrincipal, createSessionLookup } = require("./session-auth");
 const { checkFrontend } = require("./frontend-health");
 const { createFrontendProxy } = require("./frontend-proxy");
@@ -11,6 +12,8 @@ const { createIdentityReadiness } = require("./readiness");
 function createApp({
     kmsBaseUrl = process.env.KMS_BASE_URL || "http://127.0.0.1:8000",
     mcpBaseUrl = process.env.MCP_BASE_URL,
+    ingestBaseUrl = process.env.INGEST_BASE_URL,
+    ingestToken = process.env.INGEST_SERVICE_TOKEN,
     kmsTimeoutMs = Number(process.env.KMS_TIMEOUT_MS || 10000),
     sessionLookup = null,
     authEnabled = process.env.AUTH_MODE !== "disabled",
@@ -129,6 +132,14 @@ function createApp({
     const rawJson = express.raw({ type: () => true, limit: "1mb", inflate: false });
     if (mcpBaseUrl && !authEnabled) throw new Error("MCP requires Gateway authentication");
     if (mcpBaseUrl) app.all("/mcp", rejectCrossOrigin, rawJson, createMcpProxy(mcpBaseUrl));
+    if (ingestBaseUrl) {
+        if (!authEnabled) throw new Error("Ingestion requires Gateway authentication");
+        const ingest = createIngestProxy(ingestBaseUrl, ingestToken);
+        app.get("/api/v1/sources", ingest);
+        app.get("/api/v1/ingestions", ingest);
+        app.get(/^\/api\/v1\/ingestions\/[a-f0-9]{32}$/, ingest);
+        app.post("/api/v1/ingestions", express.raw({ type: () => true, limit: 1024, inflate: false }), ingest);
+    }
     app.post("/api/v1/auth/login", throttleLogin, rawJson, identityRelay);
     app.post(/^\/api\/v1\/auth\/logout\/?$/, rawJson, identityRelay);
     if (migrated) app.get(/^\/api\/v1\/auth\/me\/?$/, identityRelay);

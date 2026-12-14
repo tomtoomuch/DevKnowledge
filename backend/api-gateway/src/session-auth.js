@@ -9,6 +9,7 @@ function sessionCookie(header) {
 }
 
 function permissionFor(path, method) {
+  if (method === "POST" && /^\/ingestions\/?$/.test(path)) return "knowledge.create";
   if (/^\/rncp\//.test(path)) {
     return method === "POST" ? "knowledge.create" : "knowledge.read";
   }

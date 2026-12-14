@@ -8,6 +8,8 @@ La branche `chat` comprend le CRUD des connaissances, les huit spécialisations 
 
 La base de ce lot est `chat` `337d0c0`, promue vers `dev` par la [PR #28](https://github.com/tomtoomuch/DevKnowledge/pull/28). `dev` `429990d` et le tag `recette-2026-11-30` portent le même arbre. La CI #179 a réussi ses six jobs sur cette baseline ; cette preuve ne qualifie pas automatiquement le nouveau lot.
 
+**Import de sources (optionnel)** : [guide du conteneur d’ingestion](backend/knowledge-ingest/README.md), écran Angular et outils FastMCP sur le même Gateway.
+
 Le lot actif sur `chat` conserve les sources, l'historique et leur consultation Angular. FastMCP 4.2.8 remplace le socle historique archivé sur `archive/mcp-stdio`. Les cinq outils passent par `/mcp` en Streamable HTTP, sans port hôte supplémentaire. Voir le [guide MCP](backend/mcp-service/README.md) et la [migration MongoDB](docs/operations/knowledge-history.md). L'installation existante et Ollama/RAG ne sont pas modifiés.
 
 L'[ADR-005](docs/decisions/ADR-005-strategie-stockage.md) retient PostgreSQL pour le métier relationnel, MongoDB pour les métadonnées et futurs usages IA, SQLite pour les métriques. La fondation RNCP et son API optionnelle sont intégrées via la PR #19 ; la PR #23 et DOC-43 restent à traiter avant son activation réelle. Les données actuelles restent dans MongoDB. Pièces jointes, embeddings et génération RAG restent à développer.

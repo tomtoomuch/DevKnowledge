@@ -37,7 +37,10 @@
       }
       <button type="button" class="nav-link" [class.active]="section() === 'monitoring'"
         (click)="showSection('monitoring')"><span aria-hidden="true">◉</span> Monitoring</button>
-      <div class="nav-link upcoming"><span aria-hidden="true">⌗</span> Sources <small>À venir</small></div>
+      @if (can('knowledge.read')) {
+        <button type="button" class="nav-link" [class.active]="section() === 'ingestion'"
+          (click)="showSection('ingestion')">Import de sources</button>
+      }
       <div class="nav-link upcoming"><span aria-hidden="true">▧</span> Projets <small>À venir</small></div>
       <div class="nav-link upcoming"><span aria-hidden="true">♢</span> Compétences RNCP <small>À venir</small></div>
       <div class="nav-link upcoming"><span aria-hidden="true">◉</span> Assistant IA <small>À venir</small></div>
@@ -60,6 +63,8 @@
       <app-user-admin />
     } @else if (section() === 'monitoring') {
       <app-monitoring />
+    } @else if (section() === 'ingestion') {
+      <app-ingestion [canStart]="can('knowledge.create')" />
     } @else {
     <header class="topbar">
       <div><span class="eyebrow">MON ESPACE</span><h1>Connaissances</h1><p>Organise, consulte et enrichis ton savoir technique.</p></div>

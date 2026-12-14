@@ -22,13 +22,15 @@ import { MonitoringComponent } from './components/monitoring.component';
 import { KnowledgeRelationsComponent } from './components/knowledge-relations.component';
 import { KnowledgeSourcesComponent } from './components/knowledge-sources.component';
 
+import { IngestionComponent } from './components/ingestion.component';
+
 type EditorMode = 'view' | 'create' | 'edit';
 const PAGE_SIZE = 20;
 
 @Component({
   selector: 'app-root',
   standalone: true,
-  imports: [CommonModule, ReactiveFormsModule, UserAdminComponent, MonitoringComponent, KnowledgeRelationsComponent, KnowledgeSourcesComponent],
+  imports: [CommonModule, ReactiveFormsModule, UserAdminComponent, MonitoringComponent, KnowledgeRelationsComponent, KnowledgeSourcesComponent, IngestionComponent],
   templateUrl: './app.component.html',
   styleUrl: './app.component.css',
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -42,7 +44,7 @@ export class AppComponent implements OnInit {
 
   readonly authMode = signal<'checking' | 'login' | 'active'>('checking');
   readonly principal = signal<LocalIdentity | null>(null);
-  readonly section = signal<'knowledge' | 'users' | 'monitoring'>('knowledge');
+  readonly section = signal<'knowledge' | 'users' | 'monitoring' | 'ingestion'>('knowledge');
   readonly loginError = signal('');
   readonly loggingIn = signal(false);
   readonly loginForm = new FormGroup({
@@ -166,7 +168,8 @@ export class AppComponent implements OnInit {
     return this.principal()?.permissions.includes(permission) ?? false;
   }
 
-  showSection(next: 'knowledge' | 'users' | 'monitoring'): void {
+  showSection(next: 'knowledge' | 'users' | 'monitoring' | 'ingestion'): void {
+    if (next === 'ingestion' && !this.can('knowledge.read')) return;
     if (next === 'users' && !this.can('users.manage')) return;
     if (next === this.section() || !this.mayLeaveEditor()) return;
     this.section.set(next);

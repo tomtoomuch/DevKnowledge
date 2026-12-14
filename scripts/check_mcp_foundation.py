@@ -30,8 +30,10 @@ from mongodb_backup import AUTH
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--offline", action="store_true")
+    parser.add_argument("--with-ingest", action="store_true")
     args = parser.parse_args()
-    project = "dk-mcp-foundation-" + uuid4().hex[:12]
+    prefix = "dk-mcp-ingest-" if args.with_ingest else "dk-mcp-foundation-"
+    project = prefix + uuid4().hex[:12]
     output = ROOT / "test-results" / project
     output.mkdir(parents=True)
     overlay = output / "compose.json"
@@ -39,29 +41,38 @@ def main():
     # Keep the normal DMZ topology, with only an ephemeral loopback Gateway port.
     image_project = project
     if args.offline:
-        reports = sorted((ROOT / "test-results").glob("dk-mcp-foundation-*/summary.json"),
+        reports = sorted((ROOT / "test-results").glob(prefix + "*/summary.json"),
                          key=lambda item: item.stat().st_mtime, reverse=True)
         for report_path in reports:
             previous = json.loads(report_path.read_text(encoding="utf-8"))
             if (previous.get("success") is True and previous.get("offline") is False
                     and previous.get("project") == report_path.parent.name
-                    and re.fullmatch(r"dk-mcp-foundation-[0-9a-f]{12}", report_path.parent.name)):
+                    and re.fullmatch(re.escape(prefix) + r"[0-9a-f]{12}", report_path.parent.name)):
                 image_project = report_path.parent.name
                 break
         else:
             raise RuntimeError("Run one successful online recipe before --offline")
     images = {name: {"image": f"{image_project}/{name}:local"}
               for name in ("frontend", "api-gateway", "api-kms", "supervisor", "mcp")}
+    if args.with_ingest:
+        images["knowledge-ingest"] = {"image": f"{image_project}/ingest:local"}
     images["api-gateway"]["ports"] = ["127.0.0.1::3107"]
     images["api-gateway"]["environment"] = {"MCP_BASE_URL": "http://mcp:8001"}
     overlay.write_text(json.dumps({"services": images, "networks": {"dmz": {"internal": False}}}))
     settings = dict(line.split("=", 1) for line in (ROOT / "tests/stabilization.env").read_text().splitlines()
                     if line and not line.startswith("#"))
     env = {key: value for key, value in os.environ.items() if not key.startswith(
-        ("COMPOSE_", "MONGO", "GATEWAY_", "KMS_", "SUPERVISOR_", "AUTH_", "FRONTEND_"))}
+        ("COMPOSE_", "MONGO", "GATEWAY_", "KMS_", "SUPERVISOR_", "AUTH_", "FRONTEND_", "INGEST_"))}
     env.update(settings)
     compose = ["docker", "compose", "--profile", "mcp", "--env-file", str(ROOT / "tests/stabilization.env"), "-p", project,
                "-f", str(ROOT / "compose.yaml"), "-f", str(ROOT / "tests/compose.identity.yaml"), "-f", str(overlay)]
+    if args.with_ingest:
+        source_dir = output / "sources"
+        source_dir.mkdir()
+        (source_dir / "sample.md").write_text("# Synthetic corpus\n\nIngestion example.\n", encoding="utf-8")
+        env.update(INGEST_SOURCE_DIR=str(source_dir), INGEST_SERVICE_TOKEN=uuid4().hex,
+                   INGEST_FEED_TOKEN=uuid4().hex)
+        compose.extend(["-f", str(ROOT / "compose.ingest.yaml")])
     report = {"success": False, "project": project, "offline": args.offline, "checks": []}
     def run(command, *, stdin=None, timeout=180):
         result = subprocess.run(command, cwd=ROOT, env=env, input=stdin, text=True, encoding="utf-8",
@@ -83,6 +94,10 @@ def main():
         assert config["networks"]["mcp-private"]["internal"] is True
         assert set(config["services"]["mcp"]["networks"]) == {"mcp-private"}
         passed("single published Gateway port; MCP connected only to private network")
+        if args.with_ingest:
+            assert config["networks"]["ingest-private"]["internal"] is True
+            assert set(config["services"]["knowledge-ingest"]["networks"]) == {"ingest-private"}
+            assert config["services"]["knowledge-ingest"]["volumes"][1]["read_only"] is True
         assert all(not volume.get("external") for volume in config["volumes"].values())
         if not args.offline:
             print("Building isolated stack", flush=True)
@@ -204,10 +219,60 @@ c.close()
                         read = await client.call_tool("get_knowledge", {"knowledge_id": item["knowledge_id"]})
                         assert not read.is_error and read.structured_content["title"] == "MCP write fixture updated"
                     passed("real Gateway: create, conditional update, readback and reader denial")
+                    if args.with_ingest:
+                        assert api.get("/api/v1/sources").json()["items"][0]["source_id"] == "inbox"
+                        assert reader.post("/api/v1/ingestions", json={"source_id": "inbox"}).status_code == 403
+                        assert api.post("/api/v1/ingestions", json={"source_id": ".."}).status_code == 422
+                        async with open_client(url, session=admin_session) as client:
+                            started = await client.call_tool("start_ingestion", {"source_id": "inbox"})
+                            assert not started.is_error, started
+                            job_id = started.structured_content["job_id"]
+                            for _ in range(25):
+                                status = await client.call_tool("get_ingestion_status", {"job_id": job_id})
+                                assert not status.is_error
+                                if status.structured_content["state"] not in {"queued", "running"}:
+                                    break
+                                await asyncio.sleep(.2)
+                            assert status.structured_content["state"] == "completed", status
+                            assert status.structured_content["result"]["imported"] == 1
+                        assert api.get("/api/v1/ingestions").json()["items"][0]["job_id"] == job_id
+                        assert api.get("/api/v1/ingestions/" + job_id).json()["state"] == "completed"
+                        assert reader.get("/api/v1/ingestions/" + job_id).status_code == 404
+                        assert reader.get("/api/v1/ingestions").json()["items"] == []
+                        assert api.get("/api/v1/index-feed").status_code == 404
+                        assert "Import de sources" in "".join(
+                            api.get(asset).text for asset in re.findall(r'<script[^>]+src="([^"]+)', api.get("/").text)
+                        )
+                        passed("MCP starts import; Angular build served; authenticated API shows only own jobs")
+                        run(compose + ["exec", "-T", "knowledge-ingest", "python", "-c", """
+import json, os, urllib.error, urllib.request
+url = 'http://127.0.0.1:8010/index-feed?after='
+try:
+    urllib.request.urlopen(url + '0')
+except urllib.error.HTTPError as error:
+    assert error.code == 403
+else:
+    raise AssertionError('Index feed is public')
+def read(after):
+    request = urllib.request.Request(url + str(after), headers={
+        'Authorization': 'Bearer ' + os.environ['INGEST_FEED_TOKEN']})
+    with urllib.request.urlopen(request) as response:
+        return json.load(response)
+page = read(0)
+item = page['items'][0]
+assert item['path'] == 'sample.md'
+assert item['passages'][0]['location'] == 'L1-L3'
+assert read(page['next_cursor'])['items'] == []
+"""])
+                        passed("RAG feed is private, replayable and carries a source citation")
+
                     for mode in ("auto", "legacy"):
                         async with open_client(url, mode=mode) as client:
                             tools = await client.list_tools()
-                            assert {t.name for t in tools.tools} == {"search_knowledge", "get_knowledge", "get_related_knowledge", "create_knowledge", "update_knowledge"}
+                            expected = {"search_knowledge", "get_knowledge", "get_related_knowledge", "create_knowledge", "update_knowledge"}
+                            if args.with_ingest:
+                                expected |= {"start_ingestion", "get_ingestion_status"}
+                            assert {t.name for t in tools.tools} == expected
                             result = await client.call_tool("get_knowledge", {"knowledge_id": items["backup"]["knowledge_id"], "revision": 1})
                             assert not result.is_error and result.structured_content["sha256"] == old["sha256"]
                             assert result.structured_content["sources"][0]["reference"].endswith(":backup")

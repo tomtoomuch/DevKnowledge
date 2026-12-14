@@ -32,6 +32,9 @@ class Gateway:
             raise GatewayError(401)
         return await self._request("GET", path, cookie, params=params)
 
+    async def start_ingestion(self, source_id: str) -> dict:
+        return await self._write("POST", "/api/v1/ingestions", payload={"source_id": source_id})
+
     async def create_knowledge(self, payload: dict) -> dict:
         return await self._write("POST", "/api/v1/knowledges", payload=payload)
 
@@ -75,7 +78,7 @@ class Gateway:
                     async with client.stream(method, self.origin + path, params=params,
                                              json=payload, headers=headers) as response:
                         status = response.status_code
-                        if status != expected:
+                        if status != expected and not (path == "/api/v1/ingestions" and method == "POST" and status == 200):
                             raise GatewayError(status)
                         content = bytearray()
                         async for chunk in response.aiter_bytes():

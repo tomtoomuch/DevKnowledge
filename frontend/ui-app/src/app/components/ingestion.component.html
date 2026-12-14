@@ -1,0 +1,37 @@
+<header>
+  <h1>Import de sources</h1>
+  <p>Les fichiers restent distincts des fiches de connaissances. Aucun code importé n’est exécuté.</p>
+</header>
+<div class="actions">
+  @if (canStart() && sources().length) {
+    <label for="import-source">Source</label>
+    <select id="import-source" #source [value]="sourceId()" (change)="sourceId.set(source.value)" [disabled]="busy()">
+      @for (item of sources(); track item.source_id) { <option [value]="item.source_id">{{ item.label }}</option> }
+    </select>
+    <button type="button" class="primary" (click)="start()" [disabled]="busy() || !sourceId()">Lancer l’import</button>
+  }
+  <button type="button" (click)="refresh()" [disabled]="busy()">Actualiser</button>
+</div>
+@if (busy()) { <p role="status">Communication avec le service…</p> }
+@if (error()) { <p role="alert">{{ error() }}</p> }
+@if (formats().length) { <p>Formats : {{ formats().join(', ') }}</p> }
+<section aria-label="Historique de mes imports">
+  <h2>Mes imports</h2>
+  @for (job of jobs(); track job.job_id) {
+    <article>
+      <strong>{{ stateLabels[job.state] }}</strong> · <time [attr.datetime]="job.created_at">{{ job.created_at }}</time>
+      <p>Import <code>{{ job.job_id }}</code></p>
+      @if (job.result; as result) {
+        @if (result.code) { <p>Erreur : {{ result.code }}</p> }
+        @else {
+          <p>Importés : {{ result.imported }} · Inchangés : {{ result.unchanged }} · Non pris en charge : {{ result.unsupported }} · Erreurs : {{ result.error_count }}</p>
+          @if (result.errors?.length) {
+            <ul>@for (entry of result.errors; track $index) { <li><code>{{ entry.path }}</code> : {{ entry.code }}</li> }</ul>
+          }
+        }
+      }
+    </article>
+  } @empty {
+    @if (!busy() && !error()) { <p>Aucun import pour le moment.</p> }
+  }
+</section>

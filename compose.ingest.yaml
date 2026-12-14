@@ -1,0 +1,43 @@
+# Opt-in overlay: docker compose -f compose.yaml -f compose.ingest.yaml up -d --build
+services:
+  api-gateway:
+    environment:
+      INGEST_BASE_URL: http://knowledge-ingest:8010
+      INGEST_SERVICE_TOKEN: ${INGEST_SERVICE_TOKEN:?INGEST_SERVICE_TOKEN_required}
+    networks:
+      - ingest-private
+  mcp:
+    environment:
+      DEVKNOWLEDGE_INGEST_ENABLED: "true"
+  knowledge-ingest:
+    build: ./backend/knowledge-ingest
+    image: devknowledge-ingest:local
+    environment:
+      INGEST_SERVICE_TOKEN: ${INGEST_SERVICE_TOKEN:?INGEST_SERVICE_TOKEN_required}
+      INGEST_FEED_TOKEN: ${INGEST_FEED_TOKEN:-}
+    volumes:
+      - ingest-state:/state
+      - type: bind
+        source: ${INGEST_SOURCE_DIR:?INGEST_SOURCE_DIR_required}
+        target: /sources/inbox
+        read_only: true
+        bind:
+          create_host_path: false
+    networks:
+      - ingest-private
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8010/health', timeout=2).close()"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+networks:
+  ingest-private:
+    internal: true
+volumes:
+  ingest-state:
