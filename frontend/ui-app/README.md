@@ -233,9 +233,10 @@ Avec `compose.ingest.yaml`, l'écran **Import de sources** appelle `/api/v1/sour
 
 Une fois connecté en tant qu'ADMIN, utiliser **Utilisateurs** dans la barre
 latérale (ou **Gestion des utilisateurs** dans l'en-tête sur mobile).
-La page permet de consulter les 100 premiers utilisateurs et leurs rôles,
-puis de créer un nouveau compte local avec un rôle initial parmi
-READER, EDITOR et ADMIN. Aucun mot de passe n'est affiché ou sauvegardé
-par Angular, et le formulaire vide ses champs secrets après l'envoi.
-La modification des rôles, les réinitialisations de mot de passe et la
-révocation globale restent hors périmètre.
+La page permet de consulter les utilisateurs et leurs rôles avec pagination,
+créer un compte, modifier son nom, ses rôles et son statut, réinitialiser son
+mot de passe et effectuer une suppression logique, sous réserve des droits et
+des garde-fous du Superviseur. Les mises à jour utilisent la révision du compte.
+Les rôles disponibles sont READER, EDITOR et ADMIN. Aucun mot de passe n'est
+affiché ou sauvegardé par Angular ; les formulaires vident leurs champs secrets.
+Les opérations d'administration restent contrôlées côté serveur.
